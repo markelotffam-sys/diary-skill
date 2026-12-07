@@ -1,0 +1,14 @@
+{
+  "role": "work",
+  "data_dir": "C:/Users/YOU/.diary",
+  "my_id": "ou_REPLACE_ME",
+  "lark_bin": "lark-cli",
+  "lark_as_user": true,
+  "timezone_offset": "+08:00",
+  "api_delay_sec": 0.6,
+  "ignored_chats": ["全员群", "bot通知"],
+  "max_chats_scan": 60,
+  "min_body_chars": 600,
+  "max_body_chars": 900,
+  "feishu_parent": "my_library"
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""个人机归档：把带回的日记 md 幂等入库。
+用法：
+  python archive_ingest.py <file.md | 目录> [--force] [--dry-run]
+规则见 references/archive-rules.md。
+"""
+import argparse
+import glob
+import os
+import shutil
+import sys
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import diary_lib as lib  # noqa: E402
+
+
+def ingest_file(cfg, path, force=False, dry_run=False):
+    date_str = os.path.basename(path)
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    meta, body = lib.parse_frontmatter(text)
+    if meta is None:
+        return "REJECT", "frontmatter 无法解析（检查文首 --- 成对）"
+    # content_hash 不强制携带：缺失时由本脚本按正文计算补上
+    required = [k for k in lib.REQUIRED_FIELDS if k != "content_hash"]
+    missing = [k for k in required if k not in meta or not str(meta[k]).strip()]
+    if missing:
+        return "REJECT", "缺必填字段: " + ",".join(missing)
+    date_str = meta["date"]
+    source = meta["source"]
+    h = lib.body_hash(body)
+    meta["content_hash"] = h
+    dest_dir = os.path.join(cfg["data_dir"], "entries", source)
+    dest = os.path.join(dest_dir, date_str + ".md")
+    new_text = lib.render_frontmatter(meta, body)
+
+    if os.path.exists(dest):
+        with open(dest, "r", encoding="utf-8") as f:
+            old_text = f.read()
+        old_meta, old_body = lib.parse_frontmatter(old_text)
+        old_h = (old_meta or {}).get("content_hash") or lib.body_hash(old_body)
+        if old_h == h and not force:
+            return "SKIP", "已录入且内容一致（%s）" % dest
+        if dry_run:
+            return "BACKUP", "将覆盖 %s（旧哈希 %s → 新 %s）" % (dest, old_h[:8], h[:8])
+        bak_dir = os.path.join(cfg["data_dir"], "entries", ".bak")
+        os.makedirs(bak_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d%H%M%S")
+        bak = os.path.join(bak_dir, "%s.%s.md" % (date_str, ts))
+        shutil.move(dest, bak)
+        action = "REPLACED"
+        note = "旧件已备份 %s" % bak
+    else:
+        action = "NEW"
+        note = dest
+        if dry_run:
+            return "NEW", "将新建 %s" % dest
+
+    os.makedirs(dest_dir, exist_ok=True)
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(new_text)
+    lib.update_index(cfg["data_dir"], date_str, source,
+                     meta.get("summary_1line", ""), meta.get("open_loops", ""))
+    return action, note
+
+
+def main():
+    lib.fix_stdio()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("path")
+    ap.add_argument("--force", action="store_true", help="内容不同也强制重录（仍留 .bak）")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    cfg = lib.load_config()
+    if cfg.get("role") != "personal":
+        print("警告：config.role 不是 personal，归档通常在个人机做。")
+    lib.ensure_data_dirs(cfg)
+
+    path = os.path.abspath(args.path)
+    if os.path.isdir(path):
+        files = sorted(glob.glob(os.path.join(path, "**", "*.md"), recursive=True))
+        files = [f for f in files if os.sep + ".bak" + os.sep not in f]
+    elif os.path.isfile(path):
+        files = [path]
+    else:
+        sys.exit("找不到文件/目录：" + path)
+
+    if not files:
+        sys.exit("没有可归档的 .md 文件")
+
+    ok = 0
+    for f in files:
+        status, note = ingest_file(cfg, f, force=args.force, dry_run=args.dry_run)
+        print("%-9s %-28s %s" % (status, os.path.basename(f), note))
+        if status in ("NEW", "REPLACED", "SKIP"):
+            ok += 1
+    print("—— 共 %d 个文件，入库/已录 %d 个" % (len(files), ok))
+
+
+if __name__ == "__main__":
+    main()

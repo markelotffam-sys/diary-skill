@@ -1,0 +1,46 @@
+# 飞书采集命令地图 v1（`scripts/collect_feishu.py` 依据；手动兜底也用这份）
+
+> 依据本机 lark-* skill 文档实测整理（2026-12-08）。命令输出以 JSON 为准（`--format json`），脚本解析是宽容抽取，raw 始终是事实源。
+
+## 单日采集五通道
+
+| 通道 | 命令 | 时间语义 | 备注 |
+|---|---|---|---|
+| 活跃会话发现 | `lark-cli im +messages-search --query "" --exclude-sender-type bot --start "D T00:00:00+08:00" --end "D T23:59:59+08:00" --page-all --no-reactions --format json` | 含头含尾 | 空 query 靠时间过滤；结果里抽 `chat_id`/`chat_name`。自动翻页上限 40 页（约 2000 条），大群单日可能截断 |
+| 会话全文 | `lark-cli im +chat-messages-list --chat-id oc_xxx --start "D T00:00:00+08:00" --end "D+1 T00:00:00+08:00" --order asc --page-all --page-limit 40 --no-reactions --format json` | 半开区间 [start, end) | 单聊可用 `--user-id ou_xxx`（需 `--as user`）；page-size 50 |
+| 日程 | `lark-cli calendar +agenda --start D --end D` | `--end` 含当天 | |
+| 视频会议 | `lark-cli vc +search --start D --end D` | `--end` 含当天 23:59:59 | 跨度上限 1 个月，按天查无碍 |
+| 纪要/妙记 | `lark-cli minutes +search --start D --end D` | 同上 | lark-minutes 是空壳，实挂 lark-meeting |
+| 邮件 | `lark-cli mail +triage --filter '{"time_range":{"start_time":"D T00:00:00+08:00","end_time":"D T23:59:59+08:00"}}'` | 显式区间 | 摘要含 date/from/subject |
+
+「当天相关文档」暂无按时间检索的实测命令，v1 不采；材料里出现的文档链接原样保留在消息文本中。
+
+## 发现失败的兜底链
+
+1. `messages-search` 空 query 不可用 → `lark-cli im +chat-list --sort active_time --types p2p,group --format json`，取前 `max_chats_scan` 个会话，逐个 `chat-messages-list` 打日期过滤，空结果跳过。
+2. 单会话拉取失败 → 记入当日 raw 的 `errors[]`，继续下一个，不中断全天。
+3. 全部失败 → 按「手动兜底」整理。
+
+## 降噪规则（进 digest 前过滤，raw 全量保留）
+
+- `config.ignored_chats` 命中（chat_id 或群名子串）→ 不进 digest。
+- 发送者是机器人（`--exclude-sender-type bot` 已挡一层；再按 sender 字段特征兜一层）→ 不进 digest。
+- 群聊里：我（`my_id`）当天没发过言、也没被 @ → 整群不进 digest。
+- 单条消息截 500 字；digest 超 25KB 在文件头警告「先降噪再生成」。
+
+## 限速与重试
+
+- 调用间隔 `api_delay_sec`（默认 0.6s）；`--page-delay` 默认 200ms 由 CLI 自管。
+- 报 `99991400` / `rate_limit` → 按 hint 退避重试 3 次（2s/4s/8s）。
+- 补记采集**串行**（并发 1），宁慢勿触发风控；生成阶段才并发 ≤3。
+
+## 手动兜底（脚本彻底不可用时）
+
+让 Claude 直接按上表逐条调 lark-cli，把结果整理成 `$DATA/cache/digest/<date>.md`（分通道小节），raw 可省；然后走正常生成流程。digest 头部注明「手动整理」。
+
+## 已知坑
+
+- `im +chat-list` **无日期过滤**，只能按活跃时间排序，别指望它精确回答「今天哪些会话」。
+- `--order` 是唯一排序轴，没有按发送者排序。
+- 时间语义各命令不一致（im 半开、vc/minutes 含当天、mail 显式）——上表已按各自语义写好参数，别自己统一。
+- lark CLI 输出格式以实际为准；脚本解析失败时看 `cache/raw/*.json` 里保留的原始 stdout。

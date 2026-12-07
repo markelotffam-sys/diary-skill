@@ -1,0 +1,14 @@
+# 含个人信息，不入库
+config.json
+# 数据目录不在仓库内；若放仓库里也别提交
+cache/
+outbox/
+entries/
+reviews/
+inbox/
+index.md
+sync_state.json
+backfill_state.json
+*.bak
+__pycache__/
+*.pyc
