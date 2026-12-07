@@ -10,5 +10,6 @@ index.md
 sync_state.json
 backfill_state.json
 *.bak
+*.tmp
 __pycache__/
 *.pyc

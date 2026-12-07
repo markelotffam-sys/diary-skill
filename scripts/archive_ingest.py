@@ -85,7 +85,7 @@ def ingest_file(cfg, path, force=False, dry_run=False):
         os.makedirs(bak_dir, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d%H%M%S%f")
         bak = os.path.join(bak_dir, "%s.%s.%s.md" % (date_str, source, ts))
-        shutil.move(dest, bak)
+        shutil.copy2(dest, bak)  # 先备份后原子替换（write_text_atomic）：move-then-write 被 kill 会留主库缺件窗口
         action = "REPLACED"
         note = "旧件已备份 %s" % bak
     else:

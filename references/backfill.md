@@ -28,7 +28,7 @@ python scripts/collect_feishu.py --start <今天-6> --end <今天> --resume     
 补记总跨度不足 10 天时两段会重叠：`--resume` 自动跳过已采日（不会重复打接口），也可直接用一条 `--start <起点日> --end <今天> --resume` 全区间代替两段。跑完人工核对三件事：
 
 1. 最早几天的 raw 里有没有消息（**150 天前消息是否还在是最大未知**，若为空，把补记起点后移到实际可查的第一天）；
-2. 单日材料量与 digest 可读性（超 25KB 的日子生成质量如何）；
+2. 单日材料量与 digest 可读性（超 2.5 万字符的日子生成质量如何）；
 3. outbox 产物质量（字数、反思建议是否空话、frontmatter 是否齐）。
 
 通过后再铺全量：`/diary backfill --from 2026-01-05 --resume`（已生成日自动跳过）。
@@ -62,7 +62,7 @@ python scripts/collect_feishu.py --start <今天-6> --end <今天> --resume     
 任务：生成 {date} 的日记文件。
 读（只读这些）：
   1. {skill}/references/template.md（模板与规则，全文照办）
-  2. {data}/cache/digest/{date}.md（digest 缺失/太乱/超 25KB 才改读 cache/raw/{date}.json，
+  2. {data}/cache/digest/{date}.md（digest 缺失/太乱/超 2.5 万字符才改读 cache/raw/{date}.json，
      且只读我（my_id）发言或被 @ 的会话分片，逐片读完再写；单条消息超 500 字截断）
   3. {data}/cache/index.md 里**严格早于 {date}** 的最近 3 个已生成日的 open_loops 行（若有，合计 ≤150 字；3 行只作背景，续写凭据只看最近一行；严禁读 {date} 当天或之后的行——那会把未来的未完事项写进过去）
   4. 我的 open_id = {my_id}（主流程填入；只在 raw 分片过滤时用，别写进日记）
@@ -79,7 +79,7 @@ python scripts/collect_feishu.py --start <今天-6> --end <今天> --resume     
 
 ## 防爆上下文
 
-- digest > 25KB：先按降噪规则再过滤一层；仍大 → 子代理只读 raw 里「我参与/被 @」的会话分片，分片摘要后再写日记。
+- digest 超 2.5 万字符：先按降噪规则再过滤一层；仍大 → 子代理只读 raw 里「我参与/被 @」的会话分片，分片摘要后再写日记。
 - 每个子代理上下文 = 该日材料 + 模板；**永远不喂历史日记**（无状态原则）。
 
 ## 人物与连续性

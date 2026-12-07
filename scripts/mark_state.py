@@ -29,7 +29,8 @@ def main():
     ap.add_argument("--summary", default="", help="summary_1line，写进 cache/index.md")
     ap.add_argument("--loops", default="", help="open_loops，写进 cache/index.md")
     ap.add_argument("--force", action="store_true",
-                    help="允许把 failed 直接改成 generated（确认旧材料可生成时用）")
+                    help="越过拦截与产物校验：failed→generated/gen_failed 也可标，"
+                         "产物缺失/字段错/源名不合规也放行（确认后果）")
     args = ap.parse_args()
 
     cfg = lib.load_config()
@@ -98,9 +99,9 @@ def main():
         prev = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("retries", 0)
         kw["retries"] = int(prev) + 1
 
-    lib.set_day_state(cfg, args.date, **kw)
-
-    # 只有 generated 才写索引（gen_failed 的残次稿别污染后 3 天生成上下文）
+    # 先写索引再落 state（generated 才写索引，gen_failed 的残次稿别污染后 3 天生成上下文）：
+    # 反过来被 kill 会留下「state=generated 但索引无行」，后 3 天丢 loop 链；索引先有行
+    # 而 state 未动，重标时会覆写，内容本身已验过不会被误引用为错东西
     if args.status == "generated":
         summary = args.summary or str(meta.get("summary_1line", "") or "")
         loops = args.loops or str(meta.get("open_loops", "") or "")
@@ -112,6 +113,7 @@ def main():
             lib.update_index(cfg["data_dir"], args.date, meta.get("source") or "feishu",
                              summary, loops, index_dir="cache")
             print("已记 cache/index.md")
+    lib.set_day_state(cfg, args.date, **kw)
     print("%s → %s" % (args.date, args.status))
 
 

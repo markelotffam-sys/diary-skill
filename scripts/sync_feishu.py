@@ -63,7 +63,11 @@ def min_heading_level(text):
 
 def demote_to_level(text, target):
     """把正文标题整体平移，使正文最高层级标题落在 target 级——写手不管用 # 还是 ##
-    开小节都不会跟上层大纲抢层级（此前固定 shift 会让 ## 小节与 ### 日条目同级）。"""
+    开小节都不会跟上层大纲抢层级（此前固定 shift 会让 ## 小节与 ### 日条目同级）。
+    正文若混写「# 大标题 + ## 小节」，先剥掉 # 自标题（该层标题由同步层加）再对齐——
+    否则 ## 小节会被压到 ###，与日条目同级（template「##/# 都不抢层级」靠这里兑现）。"""
+    if text and re.search(r"(?m)^# ", text) and re.search(r"(?m)^#{2,6} ", text):
+        text = re.sub(r"(?m)^# [^\n]*\n?", "", text)
     lvl = min_heading_level(text)
     if lvl is None:
         return text
@@ -98,19 +102,22 @@ def render_month(data_dir, ym):
     for d in days:
         iso = d.isocalendar()
         weeks.setdefault((iso[0], iso[1]), []).append(d)
+    month_num = int(ym.split("-")[1])
+    present = []
 
     for (iy, iw) in sorted(weeks):
         ds_in = weeks[(iy, iw)]
-        parts.append("## %d 年第 %d 周（%s ～ %s）" % (
-            iy, iw, ds_in[0].strftime("%m-%d"), ds_in[-1].strftime("%m-%d")))
-        parts.append("")
+        wparts = []
         wrev = os.path.join(data_dir, "reviews", "%d-W%02d.md" % (iy, iw))
-        if os.path.exists(wrev):
+        # 跨月周只在「周四所在月」渲染周记（一周归属按 ISO 惯例）：否则同一周记会在
+        # 相邻两个月文档各整段出现一次，早月日条目被晚月重复
+        wk_mon = date.fromisocalendar(iy, iw, 1)
+        if os.path.exists(wrev) and (wk_mon + timedelta(days=3)).month == month_num:
             _, body = lib.parse_frontmatter(lib.read_text(wrev))
-            parts.append("### 周记")
-            parts.append("")
-            parts.append(demote_to_level(body.strip(), 4))
-            parts.append("")
+            wparts.append("### 周记")
+            wparts.append("")
+            wparts.append(demote_to_level(body.strip(), 4))
+            wparts.append("")
         for d in ds_in:
             entries = load_entry(data_dir, d)
             if not entries:
@@ -118,14 +125,20 @@ def render_month(data_dir, ym):
                     missing.append(d.isoformat())  # 未来日不算缺（当月跑月文档别虚报一堆缺失）
                 continue
             n_entries += 1
-            parts.append("### %s %s" % (d.strftime("%m-%d"), lib.weekday_zh(d)))
-            parts.append("")
+            present.append(d.isoformat())
+            wparts.append("### %s %s" % (d.strftime("%m-%d"), lib.weekday_zh(d)))
+            wparts.append("")
             for meta, body, _ in entries:
                 if meta.get("source") and len(entries) > 1:
-                    parts.append("〔%s〕" % meta["source"])
-                parts.append(demote_to_level(body.strip(), 4))
-                parts.append("")
-    return "\n".join(parts).rstrip() + "\n", missing, n_entries
+                    wparts.append("〔%s〕" % meta["source"])
+                wparts.append(demote_to_level(body.strip(), 4))
+                wparts.append("")
+        if wparts:  # 整周既无周记又无日条目：别输出空「## 第 N 周」小节（月中跑 sync 的尾部空壳）
+            parts.append("## %d 年第 %d 周（%s ～ %s）" % (
+                iy, iw, ds_in[0].strftime("%m-%d"), ds_in[-1].strftime("%m-%d")))
+            parts.append("")
+            parts.extend(wparts)
+    return "\n".join(parts).rstrip() + "\n", missing, n_entries, present
 
 
 def state_path(cfg):
@@ -136,10 +149,14 @@ def load_sync_state(cfg):
     p = state_path(cfg)
     if os.path.exists(p):
         try:
-            return json.loads(lib.read_text(p))
-        except ValueError as e:
+            st = json.loads(lib.read_text(p))
+        except (ValueError, UnicodeDecodeError, OSError) as e:
             sys.exit("sync_state.json 损坏（%s）：%s——删掉该文件让脚本重建"
                      "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % (p, e))
+        if not isinstance(st, dict):
+            sys.exit("sync_state.json 损坏（%s）：根对象不是 JSON 对象——删掉该文件让脚本重建"
+                     "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % p)
+        return st
     return {}
 
 
@@ -157,7 +174,8 @@ def main():
     ap.add_argument("--month", default=datetime.now().strftime("%Y-%m"),
                     help="YYYY-MM，缺省当月")
     ap.add_argument("--doc", help="已知文档 token（否则用 sync_state 记录的）")
-    ap.add_argument("--force", action="store_true", help="role 不是 personal 也硬跑（确认后果）")
+    ap.add_argument("--force", action="store_true",
+                    help="role 不是 personal 也硬跑、缺日镜像会删云端也放行（确认后果）")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -176,7 +194,7 @@ def main():
                      "（防止把日记写进工作租户云端）；确要跑加 --force。" % cfg.get("role"))
     lib.ensure_data_dirs(cfg)
 
-    md, missing, n_entries = render_month(cfg["data_dir"], args.month)
+    md, missing, n_entries, present = render_month(cfg["data_dir"], args.month)
     if n_entries == 0:
         print("%s 无任何条目，跳过（不建空文档）。" % args.month)
         return
@@ -185,7 +203,7 @@ def main():
     rec = st.get(args.month, {})
     doc_id = args.doc or rec.get("doc_id")
 
-    print("月份 %s：%d 条目 / %d 字符 / 哈希 %s" % (args.month, n_entries, len(md), h[:12]))
+    print("月份 %s：%d 天有条目 / %d 字符 / 哈希 %s" % (args.month, n_entries, len(md), h[:12]))
     if missing:
         print("缺条目日期（跳过）：", ", ".join(missing))
     if rec.get("body_hash") == h and doc_id and rec.get("doc_id") == doc_id:
@@ -193,6 +211,18 @@ def main():
         print("（若云文档已被删/移走：删 sync_state.json 里该月记录再 sync 强制重建，"
               "或 --doc <新TOKEN> 指到新文档）")
         return
+    # 删云端防呆：block_replace 是整月镜像，本地已无条目而云端有的天会被整块删掉
+    # （云端可能是最后一份可读副本）。只拦「上次同步过、现在没了」的天——没同步过的
+    # 新缺日不拦（到一天同步一天的增量流程不受影响）；--force 才放行真删
+    prev_days = set(rec.get("days") or [])
+    gone = sorted(prev_days - set(present))
+    if gone:
+        if not args.dry_run and not args.force:
+            sys.exit("拒绝：%s 上次同步过的 %s 现在本地已无条目——block_replace 整月镜像"
+                     "会把云端这些天删掉（云端可能是最后一份副本）。补齐本地条目再跑；"
+                     "确要删云端加 --force。" % (args.month, ", ".join(gone)))
+        print("⚠️ 警告：上次同步过的 %s 本地已无条目，%s将把云端这些天删掉"
+              % (", ".join(gone), "实跑" if args.dry_run else "本次"))
 
     sync_dir = os.path.join(cfg["data_dir"], "reviews", "_sync")
     os.makedirs(sync_dir, exist_ok=True)
@@ -247,6 +277,7 @@ def main():
         ok_result = result in ("", "success")
         st[args.month] = {"doc_id": new_id,
                           "body_hash": h if ok_result else "",
+                          "days": present,  # 本次镜像覆盖的日子（删云端防呆用，见下）
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "created"}
         save_sync_state(cfg, st)
@@ -272,11 +303,13 @@ def main():
         result = str(data.get("result") or obj.get("result") or "").strip().lower()  # result 兜顶层
     # 成功要凭据：非空 dict 信封（{}/[]/垃圾 JSON 不算）且 ok:true / code:0 / result:"success"
     # 三者之一，result 缺失也认（CLI 可能不带 result 字段，否则陷入「云端已写好但每次退 1
-    # 重写」的假失败循环）；partial_success/未知值仍按失败——rc=0 的空壳不许骗过「已是最新」
+    # 重写」的假失败循环）；partial_success/未知值仍按失败——rc=0 的空壳不许骗过「已是最新」。
+    # code 归一走 lib.code_zero（整数 0/字符串 "0" 都认，bool 不认——False==0 会假成功）
     env_ok = (isinstance(obj, dict) and obj and not lib.payload_bad(obj)
-              and (obj.get("ok") is True or obj.get("code") == 0 or result == "success"))
+              and (obj.get("ok") is True or lib.code_zero(obj) or result == "success"))
     if rc == 0 and env_ok and result in ("", "success"):
         st[args.month] = {"doc_id": doc_id, "body_hash": h,
+                          "days": present,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "success"}
         save_sync_state(cfg, st)
@@ -285,6 +318,7 @@ def main():
         # 内容不完整：body_hash 清空（不是保留旧值——否则本地回退时会误判「已是最新」），
         # 下次 sync 必重写；退 1 让外层感知残缺
         st[args.month] = {"doc_id": doc_id, "body_hash": "",
+                          "days": present,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result}
         save_sync_state(cfg, st)
@@ -301,6 +335,7 @@ def main():
         # 再 create 一篇重复「日记 YYYY-MM」；body_hash 记空强制下次重写。
         # 但原来已有合法 doc_id 时不许被误传的 --doc 顶掉（只在原记录无 doc_id 时回填）
         st[args.month] = {"doc_id": rec.get("doc_id") or doc_id, "body_hash": "",
+                          "days": rec.get("days") or [],  # 失败不缩清单：云端实际状态未知，保守防删
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": "update_failed"}
         save_sync_state(cfg, st)

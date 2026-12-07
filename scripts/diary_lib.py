@@ -84,7 +84,7 @@ def parse_frontmatter(text):
     text = (text or "").lstrip("﻿").lstrip()
     if not text.startswith("---"):
         return None, text
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
+    m = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", text, re.S)
     if not m:
         return None, text
     meta = {}
@@ -200,12 +200,20 @@ def payload_empty_shell(obj):
 
 
 def payload_success_shell(obj):
-    """「成功壳」：键全是信封字段（ok/code/msg…）却没有任何内容字段——看似成功实为退化输出。
-    辅助通道（日程/视频/纪要/邮件）拿它当「无数据」会静默丢材料，按失败记 errors。"""
+    """「成功壳」：信封字段（ok/code/msg…）之外没有任何内容字段——看似成功实为退化输出。
+    `{"code":0,"data":{}}`/`data:null` 也算壳（data 里连结果列表键都没有，与 collect-map
+    文档口径一致）；`{"code":0,"data":[]}`/`{"data":{"items":[]}}` 是合法空结果，不算壳。
+    辅助通道（日程/视频/纪要/邮件）拿壳当「无数据」会静默丢材料，按失败记 errors。"""
     if not isinstance(obj, dict) or not obj:
         return False
     envelope = {"ok", "code", "msg", "message", "success", "request_id", "trace_id"}
-    return all(k in envelope for k in obj)
+    for k, v in obj.items():
+        if k in envelope:
+            continue
+        if k == "data" and (v is None or v == {}):
+            continue  # 空 data：没有任何结果列表，也算成功壳/降级
+        return False
+    return True
 
 
 def payload_bad(obj):
@@ -216,9 +224,18 @@ def payload_bad(obj):
     if obj.get("ok") is False:
         return True
     code = obj.get("code")
+    if isinstance(code, bool):
+        return True  # {"code":false} 等畸形信封：bool 当 code（False==0 会混过放行）一律错误
     if code not in (None, 0, "0", ""):
         return True  # 顶层非 0 code 一律当错误信封（data 里的错误详情不算「有数据」）
     return False
+
+
+def code_zero(obj):
+    """code 字段是否表示 0：整数 0 与字符串 "0" 都认；bool 不认（False==0 会假成功）。
+    与 payload_bad 同一套归一，sync 成功凭据等处共用。"""
+    code = obj.get("code") if isinstance(obj, dict) else None
+    return not isinstance(code, bool) and code in (0, "0")
 
 
 def parse_json_output(s):
@@ -250,12 +267,18 @@ def state_path(cfg):
 def load_state(cfg):
     p = state_path(cfg)
     if os.path.exists(p):
-        with open(p, "r", encoding="utf-8-sig") as f:  # utf-8-sig：防运维手改留下 BOM 后崩 json.load
-            try:
-                return json.load(f)
-            except ValueError as e:
-                sys.exit("状态文件损坏（%s）：%s——删掉该文件让脚本重建（各日状态可从 "
-                         "cache/raw 与产物核对后用 mark_state 补）" % (p, e))
+        try:
+            with open(p, "r", encoding="utf-8-sig") as f:  # utf-8-sig：防运维手改留下 BOM 后崩 json.load
+                st = json.load(f)
+        except (ValueError, UnicodeDecodeError, OSError) as e:
+            sys.exit("状态文件损坏（%s）：%s——删掉该文件让脚本重建（各日状态可从 "
+                     "cache/raw 与产物核对后用 mark_state 补）" % (p, e))
+        if not isinstance(st, dict) or not isinstance(st.get("days"), dict):
+            # 合法 JSON 但根/days 不是对象（[]、null、字符串、手改错结构）也走同一恢复指引，
+            # 别让 .get() 裸 AttributeError 吓到运维
+            sys.exit("状态文件损坏（%s）：根对象/days 不是 JSON 对象——删掉该文件让脚本重建"
+                     "（各日状态可从 cache/raw 与产物核对后用 mark_state 补）" % p)
+        return st
     return {"days": {}}
 
 

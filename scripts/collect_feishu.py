@@ -420,7 +420,7 @@ def collect_day(cfg, d, force=False, dry=False):
         print("%s 重抓失败：保留旧材料与旧状态 %s（%d 错误，现场 %s）" % (ds, prev_st, len(raw["errors"]), fail_raw))
         return "failed"
 
-    # 写 raw/digest：失败且旧好件（raw 或 digest 任一在）时整体保留，本次结果存 .failed.*。
+    # 写 raw/digest：失败一律只落 *.failed.*（不写 canonical），成功才写 canonical。
     # 两者当一个整体，别出现「旧 raw + 新失败 digest」的混装被生成当好件。
     # 原子写（tmp+replace）：防 kill 在写一半时留下半截 raw 被 --resume 当好件跳过
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
@@ -428,11 +428,14 @@ def collect_day(cfg, d, force=False, dry=False):
     dg_path = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
     os.makedirs(os.path.dirname(dg_path), exist_ok=True)
     keep_old = status == "failed" and (os.path.exists(raw_path) or os.path.exists(dg_path))
-    if keep_old:
+    if status == "failed":
+        # 失败日一律只落 *.failed.*（首次失败、无旧件也不写 canonical）：canonical=可用材料、
+        # *.failed.*=失败现场，一刀切——gen/人工都别把最旧一次失败现场当好件读
         fail_raw = raw_path[:-5] + ".failed.json"
         lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
         lib.write_text_atomic(dg_path[:-3] + ".failed.md", digest)
-        print("⚠️ %s 重抓失败：保留旧 raw/digest（整体），本次结果存 %s" % (ds, fail_raw))
+        print("⚠️ %s 采集失败%s：现场 %s（canonical 未写，勿生成）" % (
+            ds, "，旧 raw/digest 整体保留" if keep_old else "", fail_raw))
     else:
         lib.write_text_atomic(raw_path, json.dumps(raw, ensure_ascii=False, indent=1))
         lib.write_text_atomic(dg_path, digest)
@@ -448,8 +451,9 @@ def collect_day(cfg, d, force=False, dry=False):
     else:
         kw["note"] = ""  # 重试成功后清掉旧报错
     lib.set_day_state(cfg, ds, **kw)
+    out_dg = dg_path if status != "failed" else dg_path[:-3] + ".failed.md"  # 失败日没写 canonical
     print("%s %s：%d 会话 / %d 消息 / 错误 %d → %s" % (
-        ds, status, len(chats), n_msg, len(raw["errors"]), dg_path))
+        ds, status, len(chats), n_msg, len(raw["errors"]), out_dg))
     return status
 
 
@@ -535,7 +539,12 @@ def build_digest(cfg, ds, raw):
             continue
         lines.append("## " + title)
         lines.append("```json")
-        lines.append(json.dumps(data, ensure_ascii=False, indent=1)[:8000])
+        blob = json.dumps(data, ensure_ascii=False, indent=1)
+        if len(blob) > 8000:
+            # 截断必留痕：围栏看起来完整会让生成以为 JSON 就这么多，后半段静默消失
+            blob = (blob[:8000] +
+                    "\n…〔已截断：digest 只留前 8000 字符，完整见 cache/raw/%s.json〕" % ds)
+        lines.append(blob)
         lines.append("```")
         lines.append("")
 
@@ -592,19 +601,16 @@ def main():
         raw_ok = os.path.exists(os.path.join(cfg["data_dir"], "cache", "raw", ds + ".json"))
         if args.retry_failed:
             if dayst.get("status") != "failed":
-                skip += 1
-                consec_fail = 0  # 跳过不算失败：断路器数的是「连续尝试失败」，别误伤补漏大区间
+                skip += 1  # 跳过对断路器中性（不清零）：数的是「连续尝试失败」
                 continue
             if int(dayst.get("retries", 0)) >= RETRY_CAP and not args.force:
                 print("%s 已重试 %d 次仍失败，跳过（--retry-failed --force 可强推；或看 note 人工处理）" % (ds, RETRY_CAP))
                 skip += 1
                 stuck += 1
-                consec_fail = 0
                 continue
         elif args.resume and not args.force:
             if dayst.get("status") == "generated":
                 skip += 1
-                consec_fail = 0
                 continue
             if dayst.get("status") in ("fetched", "gen_failed"):
                 if raw_ok:
@@ -618,7 +624,6 @@ def main():
                 print("%s 已重试 %d 次仍失败，跳过（看 note 人工处理）" % (ds, RETRY_CAP))
                 skip += 1
                 stuck += 1
-                consec_fail = 0
                 continue
         elif dayst.get("status") == "failed" and int(dayst.get("retries", 0)) >= RETRY_CAP \
                 and not args.force:
@@ -627,7 +632,6 @@ def main():
             print("%s 已重试 %d 次仍失败，跳过（--force 可强推；或看 note 人工处理）" % (ds, RETRY_CAP))
             skip += 1
             stuck += 1
-            consec_fail = 0
             continue
         try:
             r = collect_day(cfg, d,
@@ -656,7 +660,11 @@ def main():
                 lib.set_day_state(cfg, ds, status="failed",
                                   retries=int(day.get("retries", 0)) + 1, note=str(e)[:200])
                 print("%s 失败：%s" % (ds, e))
-        consec_fail = 0 if r in ("fetched", "skipped", "dry-run") else consec_fail + 1
+        if r == "fetched":
+            consec_fail = 0  # 只有真采成功才清零；跳过/试跑中性——散落补跑遇鉴权死，
+            # 中间夹多少正常跳过日都救不了它，连续 5 次尝试失败照样熔断
+        elif r not in ("skipped", "dry-run"):
+            consec_fail += 1
         if consec_fail >= 5:
             print("—— 采集中断：连续 %d 天失败，疑似 lark-cli 鉴权过期/网络故障。"
                   "先排障（lark-cli 登录态），已采结果保留，再 --resume 续跑。" % consec_fail)

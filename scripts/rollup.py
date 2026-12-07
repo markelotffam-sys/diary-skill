@@ -111,7 +111,7 @@ def main():
     empties = {d for d, m, _ in rows if m and m.get("status") == "empty"}
     missing = {d for d, m, _ in rows if m is None and d <= today}
     future = [d for d in days if d > today]
-    n_with = sum(1 for _, m, _ in rows if m)
+    n_with = len({d for d, m, _ in rows if m})  # 按天去重（同日多来源算一天，标签是「天」）
     people = Counter()
     loops = []
     lines = []
