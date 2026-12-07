@@ -2,10 +2,10 @@
 # -*- coding: utf-8 -*-
 """补记状态推进：Phase 2 每生成完一天，主流程跑这个标记。
 用法：
-  python mark_state.py 2026-07-08 --status generated
-  python mark_state.py 2026-07-08 --status failed --note "子代理超时"
+  python mark_state.py 2026-01-05 --status generated
+  python mark_state.py 2026-01-05 --status failed --note "子代理超时"
 另可顺手记工作机临时索引（无状态生成的 open_loops 来源）：
-  python mark_state.py 2026-07-08 --status generated --summary "一句话" --loops "未收尾事项"
+  python mark_state.py 2026-01-05 --status generated --summary "一句话" --loops "未收尾事项"
 """
 import argparse
 import os

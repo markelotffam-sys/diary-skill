@@ -41,7 +41,7 @@ python scripts/collect_feishu.py --date <今天>
 ```
 然后按生成规则写 `$DATA/outbox/diary_<今天>.md`（材料读 digest，乱就读 raw）。收尾提醒用户把 outbox 文件带回个人机录入。
 
-### `/diary backfill --from 2026-07-08 [--to <今天>] [--pilot]`
+### `/diary backfill --from 2026-01-05 [--to <今天>] [--pilot]`
 **先完整读 [`references/backfill.md`](references/backfill.md)** 再动手。要点：
 - 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；每生成完一天跑 `python scripts/mark_state.py <date> --status generated --summary "…"` 推状态；
 - `--pilot` = 只跑最早 3 天 + 最近 7 天，**全量前强烈建议先跑**（验证 150 天前消息是否还在、单日材料量、生成质量）；
@@ -59,16 +59,16 @@ python scripts/archive_ingest.py <path>
 ```
 脚本按 [`references/archive-rules.md`](references/archive-rules.md) 幂等归档（同哈希跳过；不同哈希覆盖留 `.bak`）。看输出确认结果；报错按 archive-rules 排错。建议用户把带回的原件复制进 `$DATA/inbox/` 留冷备。
 
-### `/diary rollup --week 2026-W28 | --month 2026-07`
+### `/diary rollup --week 2026-W02 | --month 2026-01`
 ```
-python scripts/rollup.py --month 2026-07
+python scripts/rollup.py --month 2026-01
 ```
 脚本出草稿 `$DATA/reviews/_drafts/` → 你按 template 的周记/月记格式补写正文 → 存 `$DATA/reviews/`。空话黑名单同样适用。
 
-### `/diary sync [--month 2026-07]`
+### `/diary sync [--month 2026-01]`
 ```
-python scripts/sync_feishu.py --month 2026-07 --dry-run   # 先看计划
-python scripts/sync_feishu.py --month 2026-07             # 实跑（--month 缺省当月）
+python scripts/sync_feishu.py --month 2026-01 --dry-run   # 先看计划
+python scripts/sync_feishu.py --month 2026-01             # 实跑（--month 缺省当月）
 ```
 在线版结构：文档标题「日记 YYYY-MM」，内部一级分节 = 周、二级条目 = 日。**只在个人机写个人飞书**。首次 sync 建文档（默认进「我的文档库」），token 记入 `sync_state.json`；后续整月镜像幂等重渲染。建文档失败 → 按脚本输出的手动兜底指引走（渲染稿留在 `$DATA/reviews/_sync/`，手动导入即可），本地主库不受影响。
 

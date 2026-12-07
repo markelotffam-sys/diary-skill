@@ -38,8 +38,8 @@
    - `cache/raw/<今天>.json` 是否有消息、日程、纪要；
    - raw 里的 `errors` 是否为空（`mail`/`minutes`/`vc` 若提示无权限/缺 scope，记下来，不影响 im 采集）；
    - `outbox/diary_<今天>.md` 字数与反思质量。
-4. **试点补记**：`/diary backfill --from 2026-07-08 --pilot`，按 backfill.md 的门禁三条核对（尤其最早 3 天的消息留存！）。
-5. **全量补记**：`/diary backfill --from 2026-07-08 --resume`，挂后台跑完；失败日用 `--retry-failed` 补。
+4. **试点补记**：`/diary backfill --from 2026-01-05 --pilot`，按 backfill.md 的门禁三条核对（尤其最早 3 天的消息留存！）。
+5. **全量补记**：`/diary backfill --from 2026-01-05 --resume`，挂后台跑完；失败日用 `--retry-failed` 补。
 6. 带走 `outbox/` 全部文件；`cache/` 不带（含工作机临时索引 `cache/index.md`，补记完随 cache 清掉）。
 
 > 试点第 3 天消息若为空：说明历史消息有保留期/权限限制，把 `--from` 后移到实际可查的第一天，并如实告诉用户缺口。

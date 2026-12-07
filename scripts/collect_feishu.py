@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """工作机采集单日/多日飞书材料 → $DATA/cache/raw + digest。
 用法：
-  python collect_feishu.py --date 2026-07-08
-  python collect_feishu.py --start 2026-07-08 --end 2026-07-14 [--resume] [--retry-failed] [--force] [--dry-run]
+  python collect_feishu.py --date 2026-01-05
+  python collect_feishu.py --start 2026-01-05 --end 2026-01-11 [--resume] [--retry-failed] [--force] [--dry-run]
 命令地图、降噪与兜底见 references/collect-map.md。raw 是事实源，digest 只是摘要。
 状态语义：全部通道都失败 → status=failed（--resume 会重试，至多 3 次）；
 任一通道成功就算 fetched（真·空日也是 fetched）。

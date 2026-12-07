@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """个人机周/月记聚合草稿（正文由 AI 补写）。
 用法：
-  python rollup.py --month 2026-07
+  python rollup.py --month 2026-01
   python rollup.py --week 2026-W28
-  python rollup.py --from 2026-07-01 --to 2026-07-31
+  python rollup.py --from 2026-01-01 --to 2026-01-31
 """
 import argparse
 import glob

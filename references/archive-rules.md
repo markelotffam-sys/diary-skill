@@ -27,10 +27,10 @@
 ```
 $DATA/
   config.json           # 在 skill 目录下（DIARY_CONFIG 环境变量可覆盖）
-  entries/feishu/2026-07-08.md
+  entries/feishu/2026-01-05.md
   entries/.bak/
   reviews/2026-W28.md
-  reviews/2026-07.md
+  reviews/2026-01.md
   reviews/_drafts/
   reviews/_sync/        # sync 手动兜底渲染稿
   index.md

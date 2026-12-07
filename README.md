@@ -8,7 +8,7 @@
 
 1. 本仓库放到 `~/.claude/skills/diary/`（clone 或下载解压）。
 2. 按 [`references/setup.md`](references/setup.md) 配 `config.json`（含个人信息，**不进 git**）。
-3. 对 Claude Code 说：`/diary today` 或 `/diary backfill --from 2026-07-08`。
+3. 对 Claude Code 说：`/diary today` 或 `/diary backfill --from 2026-01-05`。
 
 | 机器 | 命令 |
 |---|---|

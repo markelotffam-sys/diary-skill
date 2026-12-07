@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """个人机：渲染月文档并幂等写入个人飞书（只在个人机跑）。
 用法：
-  python sync_feishu.py [--month 2026-07] [--dry-run] [--doc TOKEN]
+  python sync_feishu.py [--month 2026-01] [--dry-run] [--doc TOKEN]
 结构：文档标题「日记 YYYY-MM」，一级分节 = 周、二级条目 = 日；月记置文档开头。
 嵌入正文的标题整体降 2 级，避免和周/日标题抢大纲层级。
 建文档失败时走手动兜底（渲染稿留在 reviews/_sync/），本地主库不受影响。

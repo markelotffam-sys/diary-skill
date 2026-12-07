@@ -23,14 +23,14 @@
 2. 单日材料量与 digest 可读性（超 25KB 的日子生成质量如何）；
 3. outbox 产物质量（字数、反思建议是否空话、frontmatter 是否齐）。
 
-通过后再铺全量：`/diary backfill --from 2026-07-08 --resume`（已生成日自动跳过）。
+通过后再铺全量：`/diary backfill --from 2026-01-05 --resume`（已生成日自动跳过）。
 
 ## 状态机 `$DATA/cache/backfill_state.json`
 
 ```json
 {
   "days": {
-    "2026-07-08": {"status": "generated", "retries": 0, "updated_at": "...", "note": ""}
+    "2026-01-05": {"status": "generated", "retries": 0, "updated_at": "...", "note": ""}
   }
 }
 ```
