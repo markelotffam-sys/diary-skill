@@ -65,9 +65,31 @@ def demote_to_level(text, target):
     """把正文标题整体平移，使正文最高层级标题落在 target 级——写手不管用 # 还是 ##
     开小节都不会跟上层大纲抢层级（此前固定 shift 会让 ## 小节与 ### 日条目同级）。
     正文若混写「# 大标题 + ## 小节」，先剥掉 # 自标题（该层标题由同步层加）再对齐——
-    否则 ## 小节会被压到 ###，与日条目同级（template「##/# 都不抢层级」靠这里兑现）。"""
-    if text and re.search(r"(?m)^# ", text) and re.search(r"(?m)^#{2,6} ", text):
-        text = re.sub(r"(?m)^# [^\n]*\n?", "", text)
+    否则 ## 小节会被压到 ###，与日条目同级（template「##/# 都不抢层级」靠这里兑现）。
+    剥离只动正文行：代码围栏里的 # 注释不碰（与 demote_headings 同规则）。"""
+    if text:
+        has_h1 = has_deeper = in_fence = False
+        for ln in text.splitlines():
+            if ln.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if re.match(r"^# ", ln):
+                has_h1 = True
+            elif re.match(r"^#{2,6} ", ln):
+                has_deeper = True
+        if has_h1 and has_deeper:
+            kept, in_fence = [], False
+            for ln in text.splitlines():
+                if ln.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    kept.append(ln)
+                    continue
+                if not in_fence and re.match(r"^# ", ln):
+                    continue  # 剥 # 自标题
+                kept.append(ln)
+            text = "\n".join(kept)
     lvl = min_heading_level(text)
     if lvl is None:
         return text
