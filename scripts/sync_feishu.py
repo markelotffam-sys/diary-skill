@@ -125,12 +125,21 @@ def main():
     ap.add_argument("--month", default=datetime.now().strftime("%Y-%m"),
                     help="YYYY-MM，缺省当月")
     ap.add_argument("--doc", help="已知文档 token（否则用 sync_state 记录的）")
+    ap.add_argument("--force", action="store_true", help="role 不是 personal 也硬跑（确认后果）")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", args.month):
+        sys.exit("--month 格式应为 YYYY-MM（如 2026-12），现 %r" % args.month)
+
     cfg = lib.load_config()
     if cfg.get("role") != "personal":
-        print("警告：config.role 不是 personal。个人飞书只在个人机写。")
+        # 安全红线：工作机误跑 sync 会把日记写向工作租户云端
+        if args.force:
+            print("警告：config.role 不是 personal（%s），仍继续（--force）" % cfg.get("role"))
+        else:
+            sys.exit("拒绝：config.role=%r 不是 personal。sync 只许个人机跑"
+                     "（防止把日记写进工作租户云端）；确要跑加 --force。" % cfg.get("role"))
     lib.ensure_data_dirs(cfg)
 
     md, missing, n_entries = render_month(cfg["data_dir"], args.month)
@@ -173,17 +182,24 @@ def main():
         rc, out, err = lib.run_lark(cfg, cmd, cwd=sync_dir, retries=1, timeout=300)
         obj = lib.parse_json_output(out) if rc == 0 else None
         new_id = None
-        if isinstance(obj, dict):
-            data = obj.get("data") or {}
-            doc = data.get("document") or {}
-            new_id = (doc.get("document_id") or doc.get("docx_token")
-                      or data.get("document_id") or data.get("doc_token")
-                      or obj.get("document_id") or obj.get("doc_token"))
+        if isinstance(obj, dict) and not lib.payload_bad(obj):
+            data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+            doc = data.get("document") if isinstance(data.get("document"), dict) else {}
+            new_id = (doc.get("document_id") or doc.get("docx_token") or doc.get("doc_id")
+                      or data.get("document_id") or data.get("doc_token") or data.get("doc_id")
+                      or obj.get("document_id") or obj.get("doc_token") or obj.get("doc_id"))
         if not new_id:
-            print("创建文档失败。手动兜底：打开个人飞书 → 新建文档「日记 %s」→ 粘贴 %s" % (args.month, fpath))
+            # 建文档可能已成功只是解析不出 token：把 stdout 留档，人工捞 token 后 --doc 续跑，
+            # 别直接重跑（会重复建「日记 YYYY-MM」）
+            log = os.path.join(sync_dir, args.month + ".create.log")
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("rc=%s\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (rc, out, err))
+            print("创建文档失败（或 token 解析失败）。日志：%s" % log)
+            print("手动兜底：打开个人飞书 → 新建文档「日记 %s」→ 粘贴 %s" % (args.month, fpath))
+            print("若文档其实已建好：从飞书复制文档 token，再跑 --month %s --doc <TOKEN>，别裸重跑（会重复建）" % args.month)
             print("stdout: " + out[-400:])
             print("stderr: " + err[-400:])
-            return
+            sys.exit(1)
         st[args.month] = {"doc_id": new_id, "body_hash": h,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": "created"}
@@ -196,7 +212,10 @@ def main():
            "--doc-format", "markdown", "--content", "@./" + fname]
     rc, out, err = lib.run_lark(cfg, cmd, cwd=sync_dir, retries=2, timeout=300)
     obj = lib.parse_json_output(out) if rc == 0 else None
-    result = ((obj or {}).get("data") or {}).get("result", "")
+    result = ""
+    if isinstance(obj, dict) and not lib.payload_bad(obj):
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+        result = str(data.get("result", "") or "")
     if rc == 0 and result in ("success", "partial_success"):
         # partial_success 内容不完整：不写新 hash，下次 sync 会再渲染整月重试
         rec_hash = h if result == "success" else rec.get("body_hash", "")
@@ -206,10 +225,14 @@ def main():
         save_sync_state(cfg, st)
         print("同步成功（%s）：%s" % (result, doc_id))
     else:
-        print("写入失败（rc=%s result=%s）。手动兜底：打开文档「日记 %s」粘贴 %s" % (
-            rc, result or "?", args.month, fpath))
+        log = os.path.join(sync_dir, args.month + ".update.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("rc=%s result=%s\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (rc, result or "?", out, err))
+        print("写入失败（rc=%s result=%s）。日志：%s" % (rc, result or "?", log))
+        print("手动兜底：打开文档「日记 %s」粘贴 %s" % (args.month, fpath))
         print("stderr: " + err[-400:])
         print("脚本可修：把上面报错发给 Claude 调 sync_feishu.py。")
+        sys.exit(1)  # 写入失败必须非零：云上是旧内容，别静默当成功
 
 
 if __name__ == "__main__":

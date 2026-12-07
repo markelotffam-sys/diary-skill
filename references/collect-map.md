@@ -17,9 +17,11 @@
 
 ## 发现失败的兜底链
 
-1. `messages-search` 空 query 不可用 → `lark-cli im +chat-list --sort active_time --types p2p,group --format json`，取前 `max_chats_scan` 个会话，逐个 `chat-messages-list` 打日期过滤，空结果跳过。
+1. `messages-search` 空 query 不可用 → `lark-cli im +chat-list --sort active_time --types p2p,group --page-all --format json`（旧版 CLI 不认 `--page-all` 时自动去参重试），取前 `max_chats_scan` 个会话，逐个 `chat-messages-list` 打日期过滤，空结果跳过。
 2. 单会话拉取失败 → 记入当日 raw 的 `errors[]`，继续下一个，不中断全天。
 3. 全部失败 → 按「手动兜底」整理。
+
+**兜底即降级**：`chat-list` 无日期过滤、只覆盖当前活跃会话，历史群可能漏——所以兜底日一律标 `failed`（等重采/人工处理），不许标 `fetched` 混进生成队列。
 
 ## 降噪规则（进 digest 前过滤，raw 全量保留）
 
@@ -31,8 +33,15 @@
 ## 限速与重试
 
 - 调用间隔 `api_delay_sec`（默认 0.6s）；`--page-delay` 默认 200ms 由 CLI 自管。
-- 报 `99991400` / `rate_limit` → 按 hint 退避重试 3 次（2s/4s/8s）。
+- `run_lark` 每次调用最多 **4 次尝试**，失败后退避 2s/4s/8s；仅瞬态错误才续试（`99991400` / `rate_limit` / timeout / connection），其余错误立停。
 - 补记采集**串行**（并发 1），宁慢勿触发风控；生成阶段才并发 ≤3。
+
+## 状态把关（防静默丢数据）
+
+- `rc=0` 但输出空/解析不出 JSON/载荷是错误信封（`ok:false` 或非 0 `code` 且无数据）→ 按失败计，不许当「0 条消息」。
+- 会话拉取**过半失败** → 当日 `failed`（digest 残缺不许生成）；全部失败同理。
+- 连续 5 天失败 → 脚本中断退 2（大概率鉴权过期/断网，先排障）。
+- `--force` 重抓失败不动旧 raw/digest，本次结果存 `*.failed.json` / `*.failed.md` 备查。
 
 ## 手动兜底（脚本彻底不可用时）
 

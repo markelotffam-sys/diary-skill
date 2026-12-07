@@ -5,8 +5,10 @@
   python collect_feishu.py --date 2026-01-05
   python collect_feishu.py --start 2026-01-05 --end 2026-01-11 [--resume] [--retry-failed] [--force] [--dry-run]
 命令地图、降噪与兜底见 references/collect-map.md。raw 是事实源，digest 只是摘要。
-状态语义：IM 发现全灭 / 会话拉取全败 / 全通道失败 → status=failed（--resume 会重试，至多 3 次）；
-否则 fetched（真·空日也是 fetched）。生成失败另记 gen_failed（见 backfill.md，不重采集）。
+状态语义：IM 发现全灭 / 会话拉取全败或过半失败 / 发现降级（chat-list 兜底）/ 全通道失败
+→ status=failed（--resume 会重试，至多 3 次）；否则 fetched（真·空日也是 fetched）。
+生成失败另记 gen_failed（见 backfill.md，不重采集）。
+失败时不动旧 raw/digest（好件），本次结果存 *.failed.json 备查。
 """
 import argparse
 import json
@@ -30,12 +32,16 @@ def day_window(cfg, d):
             (d + timedelta(days=1)).isoformat() + "T00:00:00" + tz)
 
 
-def call(cfg, args, dry=False):
+def call(cfg, args, dry=False, timeout=180):
     cmd = [str(a) for a in args]
     if dry:
         print("DRY-RUN lark-cli " + " ".join(cmd))
         return 0, "{}", ""
-    return lib.run_lark(cfg, cmd)
+    return lib.run_lark(cfg, cmd, timeout=timeout)
+
+
+def payload_bad(obj):
+    return lib.payload_bad(obj)
 
 
 def extract_messages(data):
@@ -91,26 +97,32 @@ def discover_chats(cfg, d, dry=False):
                               "--page-all", "--no-reactions", "--format", "json"], dry)
     if rc == 0:
         obj = lib.parse_json_output(out)
-        if obj is None and out.strip():
-            # 成功但解析不出 JSON：记为错误，别当空日
-            return [], "messages-search-parse-error", out[-300:]
+        if obj is None or payload_bad(obj):
+            # 空输出/解析不出/错误信封：都记为错误，别把故障当空日
+            return [], "messages-search-parse-error", ((out or err or "")[-300:] or "空输出")
         chats = chat_pairs(obj) if obj else []
         return chats, ("messages-search" if chats else "messages-search-empty"), ""
 
     global _CHATLIST_CACHE
     if _CHATLIST_CACHE is None:
         rc2, out2, err2 = call(cfg, ["im", "+chat-list", "--sort", "active_time",
-                                     "--types", "p2p,group", "--format", "json"], dry)
+                                     "--types", "p2p,group", "--page-all",
+                                     "--format", "json"], dry)
+        if rc2 != 0 and not dry:
+            # 旧版 lark-cli 不认 --page-all：去掉再试一次（否则兜底整个失效）
+            rc2, out2, err2 = call(cfg, ["im", "+chat-list", "--sort", "active_time",
+                                         "--types", "p2p,group", "--format", "json"], dry)
         if rc2 == 0:
             limit = int(cfg.get("max_chats_scan", 60))
             obj2 = lib.parse_json_output(out2)
-            if obj2 is None and out2.strip():
-                # 解析失败别缓存空表：保持 None 待下次重试
-                return [], "none", ((err or "")[-200:] + " | chat-list解析失败: " + out2[-200:])
+            if obj2 is None or payload_bad(obj2):
+                # 解析失败/错误信封别缓存空表：保持 None 待下次重试
+                return [], "none", ((err or "")[-200:] + " | chat-list解析失败: " + (out2 or "")[-200:])
             _CHATLIST_CACHE = chat_pairs(obj2)[:limit] if obj2 else []
         else:
             # 失败保持 None：下次仍会重试，不让一次瞬断污染整个进程
             return [], "none", ((err or out or "")[-300:] + " | " + (err2 or out2 or "")[-300:])
+    # 兜底成功：err 带回 messages-search 的报错，collect_day 记入 errors（降级是事实）
     return list(_CHATLIST_CACHE), "chat-list-fallback", (err or out or "")[-300:]
 
 
@@ -184,12 +196,13 @@ def collect_day(cfg, d, force=False, dry=False):
         rc, out, err = call(cfg, ["im", "+chat-messages-list", "--chat-id", cid,
                                   "--start", start, "--end", end_next, "--order", "asc",
                                   "--page-all", "--page-limit", "40", "--no-reactions",
-                                  "--format", "json"], dry)
+                                  "--format", "json"], dry, timeout=300)
         data = lib.parse_json_output(out) if rc == 0 else None
-        # rc=0 但非空输出解析不出 JSON：当失败，别把格式漂移当「0 条消息」
-        parse_bad = rc == 0 and data is None and bool(out.strip())
+        # rc=0 但输出不是 JSON（含空输出）或是错误信封：都当失败，
+        # 别把格式漂移/限速失败当「0 条消息」（静默丢数据）
+        parse_bad = rc == 0 and (data is None or payload_bad(data))
         entry = {"name": name, "rc": rc, "data": data}
-        if parse_bad:  # 解析失败才留原始输出备查
+        if parse_bad:  # 解析失败/错误信封才留原始输出备查
             entry["stdout"] = out[-20000:]
         raw["channels"]["chats"][cid] = entry
         if rc == 0 and not parse_bad:
@@ -198,7 +211,7 @@ def collect_day(cfg, d, force=False, dry=False):
         else:
             fail_ch += 1
             raw["errors"].append({"channel": "chat:" + cid,
-                                  "err": ("解析失败: " + out[-100:]) if parse_bad
+                                  "err": ("解析失败/错误载荷: " + (out or "")[-100:]) if parse_bad
                                   else (err or out or "")[-300:]})
 
     for name, args in (
@@ -211,7 +224,7 @@ def collect_day(cfg, d, force=False, dry=False):
     ):
         rc, out, err = call(cfg, args, dry)
         data = lib.parse_json_output(out) if rc == 0 else None
-        parse_bad = rc == 0 and data is None and bool(out.strip())
+        parse_bad = rc == 0 and (data is None or payload_bad(data))
         entry = {"rc": rc, "data": data}
         if parse_bad:
             entry["stdout"] = out[-20000:]
@@ -221,28 +234,44 @@ def collect_day(cfg, d, force=False, dry=False):
         else:
             fail_ch += 1
             raw["errors"].append({"channel": name,
-                                  "err": ("解析失败: " + out[-100:]) if parse_bad
+                                  "err": ("解析失败/错误载荷: " + (out or "")[-100:]) if parse_bad
                                   else (err or out or "")[-300:]})
 
     if dry:
         return "dry-run"
 
-    # 失败语义：IM 发现全灭 / 会话拉取全败 / 全通道失败 → failed，别把故障日当空日
+    # 失败语义：发现全灭 / 会话拉取全败或过半失败 / 发现降级 / 全通道失败 → failed，
+    # 别把故障日/残缺日当空日（150 天批量下静默丢数据是最大风险）
     status = "fetched" if ok_ch > 0 else "failed"
     if disc_err and not chats:
         status = "failed"
     if chat_pulls > 0 and chat_pulls_ok == 0:
         status = "failed"
+    if chat_pulls > 1 and chat_pulls_ok * 2 < chat_pulls:
+        status = "failed"  # 过半会话拉取失败：digest 残缺，宁可重试
+    if method == "chat-list-fallback":
+        status = "failed"  # 发现降级（chat-list 无日期过滤）→ 历史会话不全
 
+    # 写 raw/digest：失败且已有旧好件时保留旧件，本次结果存 .failed.* 备查
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
-    with open(raw_path, "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False, indent=1)
+    if status == "failed" and os.path.exists(raw_path):
+        fail_raw = raw_path[:-5] + ".failed.json"
+        with open(fail_raw, "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False, indent=1)
+        print("⚠️ %s 重抓失败：保留旧 raw，本次结果存 %s" % (ds, fail_raw))
+    else:
+        with open(raw_path, "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False, indent=1)
 
     digest = build_digest(cfg, ds, raw)
     dg_path = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
     os.makedirs(os.path.dirname(dg_path), exist_ok=True)
-    with open(dg_path, "w", encoding="utf-8") as f:
-        f.write(digest)
+    if status == "failed" and os.path.exists(dg_path):
+        with open(dg_path[:-3] + ".failed.md", "w", encoding="utf-8") as f:
+            f.write(digest)
+    else:
+        with open(dg_path, "w", encoding="utf-8") as f:
+            f.write(digest)
 
     n_msg = sum(len(extract_messages(c.get("data")))
                 for c in raw["channels"]["chats"].values() if "data" in c)
@@ -258,6 +287,24 @@ def collect_day(cfg, d, force=False, dry=False):
     print("%s %s：%d 会话 / %d 消息 / 错误 %d → %s" % (
         ds, status, len(chats), n_msg, len(raw["errors"]), dg_path))
     return status
+
+
+def shelf_empty(data):
+    """「空架」判断：None/空列表/全空字段的 dict 都跳过，别在 digest 里堆空 ```json```。"""
+    if data is None:
+        return True
+    if isinstance(data, (list, tuple)):
+        return len(data) == 0
+    if isinstance(data, dict):
+        for v in data.values():
+            if isinstance(v, (list, dict)) and v:
+                return False
+            if isinstance(v, str) and v.strip():
+                return False
+            if isinstance(v, (int, float, bool)) and v:
+                return False
+        return True
+    return False
 
 
 def build_digest(cfg, ds, raw):
@@ -302,7 +349,7 @@ def build_digest(cfg, ds, raw):
                        ("minutes", "纪要"), ("mail", "邮件")):
         ch = raw["channels"].get(key) or {}
         data = ch.get("data")
-        if not data:
+        if shelf_empty(data):
             continue
         lines.append("## " + title)
         lines.append("```json")
@@ -323,10 +370,14 @@ def main():
     ap.add_argument("--date")
     ap.add_argument("--start")
     ap.add_argument("--end")
-    ap.add_argument("--resume", action="store_true", help="跳过已 fetched/generated 的日期")
+    ap.add_argument("--resume", action="store_true",
+                    help="跳过已 fetched/generated/gen_failed 的日期（failed 超限也跳）")
     ap.add_argument("--retry-failed", action="store_true",
-                    help="只重跑 failed 且重试未满 %d 次的日期" % RETRY_CAP)
-    ap.add_argument("--force", action="store_true")
+                    help="只重跑 failed 且重试未满 %d 次的日期（配 --force 可越过上限）" % RETRY_CAP)
+    ap.add_argument("--force", action="store_true",
+                    help="强制重抓。配区间需再加 --force-range（防止误把 generated 日全量重置）")
+    ap.add_argument("--force-range", action="store_true",
+                    help="允许 --force 搭配 --start/--end 区间（确认后果再用）")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -338,12 +389,19 @@ def main():
     if args.date:
         days = [lib.parse_date(args.date)]
     elif args.start and args.end:
-        days = list(lib.daterange(args.start, args.end))
+        s_, e_ = lib.parse_date(args.start), lib.parse_date(args.end)
+        if s_ > e_:
+            sys.exit("--start 晚于 --end：%s > %s（日期写反了）" % (args.start, args.end))
+        days = list(lib.daterange(s_, e_))
     else:
         sys.exit("需要 --date 或 --start+--end")
+    if args.force and not args.date and not args.force_range:
+        sys.exit("拒绝：--force 配区间会把区间内 generated 日重置重抓。"
+                 "单日补抓用 --date <D> --force；确认要区间重抓再加 --force-range")
 
     st = lib.load_state(cfg)
     ok = skip = fail = 0
+    consec_fail = 0
     for d in days:
         ds = d.isoformat()
         dayst = st.get("days", {}).get(ds, {}) or {}
@@ -351,8 +409,8 @@ def main():
             if dayst.get("status") != "failed":
                 skip += 1
                 continue
-            if int(dayst.get("retries", 0)) >= RETRY_CAP:
-                print("%s 已重试 %d 次仍失败，跳过（看 note 人工处理）" % (ds, RETRY_CAP))
+            if int(dayst.get("retries", 0)) >= RETRY_CAP and not args.force:
+                print("%s 已重试 %d 次仍失败，跳过（--retry-failed --force 可强推；或看 note 人工处理）" % (ds, RETRY_CAP))
                 skip += 1
                 continue
         elif args.resume and not args.force:
@@ -376,10 +434,16 @@ def main():
                 skip += 1
         except Exception as e:  # noqa: BLE001
             fail += 1
+            r = "failed"
             prev = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("retries", 0)
             lib.set_day_state(cfg, ds, status="failed",
                               retries=int(prev) + 1, note=str(e)[:200])
             print("%s 失败：%s" % (ds, e))
+        consec_fail = 0 if r in ("fetched", "skipped", "dry-run") else consec_fail + 1
+        if consec_fail >= 5:
+            print("—— 采集中断：连续 %d 天失败，疑似 lark-cli 鉴权过期/网络故障。"
+                  "先排障（lark-cli 登录态），已采结果保留，再 --resume 续跑。" % consec_fail)
+            sys.exit(2)
     print("—— 采集结束：成功 %d / 跳过 %d / 失败 %d" % (ok, skip, fail))
     if fail:
         sys.exit(1)  # 有失败日就非零退出，别让外层后台脚本当成功

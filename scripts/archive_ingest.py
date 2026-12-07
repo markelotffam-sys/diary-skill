@@ -35,6 +35,10 @@ def ingest_file(cfg, path, force=False, dry_run=False):
         lib.parse_date(date_str)
     except ValueError:
         return "REJECT", "date 非真实日期（%r）" % date_str
+    fn = re.search(r"(\d{4}-\d{2}-\d{2})", os.path.basename(path))
+    if fn and fn.group(1) != date_str:
+        return "REJECT", "文件名日期 %s 与 frontmatter date=%s 不一致（改名或改 frontmatter）" % (
+            fn.group(1), date_str)
     if not re.match(r"^[A-Za-z0-9_\-]+$", source):
         return "REJECT", "source 含非法字符（只许字母数字_-，现 %r）" % source
     h = lib.body_hash(body)
@@ -44,14 +48,23 @@ def ingest_file(cfg, path, force=False, dry_run=False):
     new_text = lib.render_frontmatter(meta, body)
 
     if os.path.exists(dest):
-        with open(dest, "r", encoding="utf-8") as f:
+        with open(dest, "r", encoding="utf-8-sig") as f:
             old_text = f.read()
         old_meta, old_body = lib.parse_frontmatter(old_text)
-        old_h = (old_meta or {}).get("content_hash") or lib.body_hash(old_body)
-        if old_h == h and not force:
+        old_meta = old_meta or {}
+        old_h = old_meta.get("content_hash") or lib.body_hash(old_body)
+        # 人工只改 frontmatter（摘要/loop/人物）也要入库：正文哈希不变但元数据变了 → 走覆盖
+        meta_same = all(str(old_meta.get(k, "")) == str(meta.get(k, ""))
+                        for k in ("summary_1line", "open_loops", "people", "status"))
+        if old_h == h and meta_same and not force:
+            if not dry_run:
+                # 幂等命中也刷索引：索引缺失/被手改时回填
+                lib.update_index(cfg["data_dir"], date_str, source,
+                                 meta.get("summary_1line", ""), meta.get("open_loops", ""))
             return "SKIP", "已录入且内容一致（%s）" % dest
         if dry_run:
-            return "BACKUP", "将覆盖 %s（旧哈希 %s → 新 %s）" % (dest, old_h[:8], h[:8])
+            return "BACKUP", "将覆盖 %s（旧哈希 %s → 新 %s%s）" % (
+                dest, (old_h or "")[:8], h[:8], "" if meta_same else "，且 frontmatter 有变")
         bak_dir = os.path.join(cfg["data_dir"], "entries", ".bak")
         os.makedirs(bak_dir, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d%H%M%S%f")
@@ -83,7 +96,11 @@ def main():
 
     cfg = lib.load_config()
     if cfg.get("role") != "personal":
-        print("警告：config.role 不是 personal，归档通常在个人机做。")
+        if args.force:
+            print("警告：config.role 不是 personal（%s），仍继续（--force）" % cfg.get("role"))
+        else:
+            sys.exit("拒绝：config.role=%r 不是 personal。归档只许个人机跑"
+                     "（防止把工作租户数据落到个人库）；确要跑加 --force。" % cfg.get("role"))
     lib.ensure_data_dirs(cfg)
 
     path = os.path.abspath(args.path)
@@ -102,13 +119,20 @@ def main():
     if not files:
         sys.exit("没有可归档的 .md 文件")
 
-    ok = 0
+    ok = bad = 0
     for f in files:
-        status, note = ingest_file(cfg, f, force=args.force, dry_run=args.dry_run)
+        try:
+            status, note = ingest_file(cfg, f, force=args.force, dry_run=args.dry_run)
+        except Exception as e:  # noqa: BLE001  坏编码/IO 错误不许中断整批（一个坏文件挡住其余 149 天）
+            status, note = "ERROR", str(e)[:200]
         print("%-9s %-28s %s" % (status, os.path.basename(f), note))
         if status in ("NEW", "REPLACED", "SKIP", "BACKUP"):
             ok += 1
-    print("—— 共 %d 个文件，入库/已录 %d 个" % (len(files), ok))
+        else:
+            bad += 1
+    print("—— 共 %d 个文件，入库/已录 %d 个，拒收/出错 %d 个" % (len(files), ok, bad))
+    if bad:
+        sys.exit(1)  # 有拒收就非零退出：缺日要被人看见，别静默
 
 
 if __name__ == "__main__":

@@ -33,12 +33,33 @@ def main():
 
     cfg = lib.load_config()
     lib.ensure_data_dirs(cfg)
-    lib.parse_date(args.date)  # 校验格式
+    args.date = lib.parse_date(args.date).isoformat()  # 归一化：2026-7-8 → 2026-07-08，防状态键错位
 
     cur = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("status")
     if args.status == "generated" and cur == "failed" and not args.force:
         sys.exit("拒绝：%s 当前是采集失败 failed，不能直接标 generated（会把故障日写成空日记）。"
                  "先 --retry-failed 重采集；确认旧材料够生成再用 --force。" % args.date)
+
+    # 标 generated 前先验产物：文件在、frontmatter 可解析、日期对得上、摘要在。
+    # 产品缺失/写错路径时这里直接失败，别让状态机静默少一天（--force 才放行）
+    meta = {}
+    outp = os.path.join(cfg["data_dir"], "outbox", "diary_%s.md" % args.date)
+    if args.status == "generated":
+        if not os.path.exists(outp):
+            if not args.force:
+                sys.exit("拒绝：产物不存在 %s（子代理漏写/写错路径？补齐产物再标 generated；确要推进加 --force）"
+                         % outp)
+            print("警告：产物不存在仍标 generated（--force）")
+        else:
+            meta, _ = lib.parse_frontmatter(lib.read_text(outp))
+            meta = meta or {}
+            if not meta and not args.force:
+                sys.exit("拒绝：产物 frontmatter 解析失败 %s（先修产物；确要推进加 --force）" % outp)
+            if meta.get("date") and meta.get("date") != args.date and not args.force:
+                sys.exit("拒绝：产物 frontmatter date=%s 与 %s 不一致（子代理写错日期？先修再标）"
+                         % (meta.get("date"), args.date))
+            if not str(meta.get("summary_1line", "") or "").strip() and not args.force:
+                sys.exit("拒绝：产物 frontmatter 缺 summary_1line %s（补齐再标；确要推进加 --force）" % outp)
 
     kw = {"status": args.status}
     if args.note:
@@ -60,11 +81,6 @@ def main():
 
     # 只有 generated 才写索引（gen_failed 的残次稿别污染后 3 天生成上下文）
     if args.status == "generated":
-        meta = {}
-        outp = os.path.join(cfg["data_dir"], "outbox", "diary_%s.md" % args.date)
-        if os.path.exists(outp):
-            meta, _ = lib.parse_frontmatter(lib.read_text(outp))
-            meta = meta or {}
         summary = args.summary or str(meta.get("summary_1line", "") or "")
         loops = args.loops or str(meta.get("open_loops", "") or "")
         if summary or loops:

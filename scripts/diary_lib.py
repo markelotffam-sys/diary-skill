@@ -30,7 +30,7 @@ def load_config():
     path = os.environ.get("DIARY_CONFIG") or os.path.join(SKILL_ROOT, "config.json")
     if not os.path.isfile(path):
         sys.exit("缺少 config.json（见 references/setup.md）。已找：" + path)
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:  # utf-8-sig：兼容记事本另存的 BOM
         cfg = json.load(f)
     cfg.setdefault("lark_bin", "lark-cli")
     cfg.setdefault("api_delay_sec", 0.6)
@@ -148,8 +148,9 @@ def resolve_lark(cfg):
     return shutil.which(b) or b
 
 
-def run_lark(cfg, args, timeout=180, retries=3, cwd=None):
-    """跑 lark-cli：限速/瞬断退避重试（至多 retries 次尝试）。返回 (rc, stdout, stderr)。"""
+def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
+    """跑 lark-cli：限速/瞬断退避重试。共 retries 次尝试，退避 2s/4s/8s。
+    返回 (rc, stdout, stderr)。"""
     delay = float(cfg.get("api_delay_sec", 0.6))
     cmd = [resolve_lark(cfg)] + [str(a) for a in args]
     if cfg.get("lark_as_user") and "--as" not in cmd:
@@ -157,7 +158,7 @@ def run_lark(cfg, args, timeout=180, retries=3, cwd=None):
     last = (1, "", "not run")
     for i in range(retries):
         if i:
-            time.sleep(2 ** i * 2)
+            time.sleep(2 ** i)
         elif delay:
             time.sleep(delay)
         try:
@@ -177,6 +178,21 @@ def run_lark(cfg, args, timeout=180, retries=3, cwd=None):
         if not transient:
             return last
     return last
+
+
+def payload_bad(obj):
+    """rc=0 但载荷是错误信封（ok:false，或非 0 code 且无数据）→ 按失败处理。
+    防 lark-cli 以退出码 0 + 错误 JSON 把限速/鉴权失败伪装成「0 条消息」/成功。"""
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("ok") is False:
+        return True
+    code = obj.get("code")
+    if code not in (None, 0, "0", ""):
+        has_data = any(obj.get(k) for k in
+                       ("data", "messages", "items", "list", "chats", "results"))
+        return not has_data
+    return False
 
 
 def parse_json_output(s):
@@ -296,9 +312,49 @@ def msg_sender_id(m):
     s = m.get("sender") or m.get("from") or {}
     if isinstance(s, dict):
         for k in ("id", "sender_id", "open_id", "user_id", "union_id"):
-            if s.get(k):
-                return str(s[k])
+            v = s.get(k)
+            if isinstance(v, dict):  # 嵌套 {"open_id": ...} 壳
+                for k2 in ("id", "open_id", "user_id", "union_id", "value"):
+                    if isinstance(v.get(k2), str) and v[k2]:
+                        return v[k2]
+            elif v:
+                return str(v)
     return ""
+
+
+def _msg_from_obj(obj):
+    """从结构化消息体提取正文：text 优先，title 只兜底并与正文拼接。"""
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("zh_cn"), dict):  # post 富文本壳
+        t = _msg_from_obj(obj["zh_cn"])
+        if t:
+            return t
+    t = obj.get("text")
+    if isinstance(t, str) and t.strip():
+        return t
+    body_txt = None
+    c = obj.get("content")
+    if isinstance(c, str) and c.strip():
+        sub = parse_json_output(c) if c.lstrip()[:1] in "[{" else None
+        if isinstance(sub, dict):
+            body_txt = _msg_from_obj(sub)  # 嵌套 JSON 字符串：解一层再提
+        elif isinstance(sub, list):
+            parts = walk_collect(sub, "text", [])
+            body_txt = " ".join(parts) if parts else None
+        else:
+            body_txt = c
+    elif c is not None:
+        if isinstance(c, dict):
+            body_txt = _msg_from_obj(c)
+        if not body_txt:
+            parts = walk_collect(c, "text", [])
+            if parts:
+                body_txt = " ".join(parts)
+    ttl = obj.get("title") if isinstance(obj.get("title"), str) else ""
+    if body_txt:
+        return (ttl + "\n" + body_txt) if ttl.strip() else body_txt
+    return ttl.strip() or None
 
 
 def msg_text(m):
@@ -310,27 +366,23 @@ def msg_text(m):
         content = m.get("content")
     if content is None:
         content = m.get("text") or m.get("message") or ""
+    if isinstance(content, (dict, list)):  # 结构化直接提取，别 str() 成单引号 repr
+        t = _msg_from_obj(content) if isinstance(content, dict) else None
+        if t:
+            return t
+        parts = walk_collect(content, "text", [])
+        return " ".join(parts) if parts else ""
     s = str(content)
-    if s.startswith("{"):
+    if s.startswith("{") or s.startswith("["):
         obj = parse_json_output(s)
         if isinstance(obj, dict):
-            # text 优先；title 只兜底（post 常带空 title，别让它截断正文）
-            t = obj.get("text")
-            if isinstance(t, str) and t.strip():
+            t = _msg_from_obj(obj)
+            if t:
                 return t
-            body_txt = None
-            if "content" in obj:
-                if isinstance(obj["content"], str):
-                    body_txt = obj["content"]
-                else:
-                    parts = walk_collect(obj["content"], "text", [])
-                    if parts:
-                        body_txt = " ".join(parts)
-            ttl = obj.get("title") if isinstance(obj.get("title"), str) else ""
-            if body_txt:
-                return (ttl + "\n" + body_txt) if ttl.strip() else body_txt
-            if ttl.strip():
-                return ttl
+        elif isinstance(obj, list):
+            parts = walk_collect(obj, "text", [])
+            if parts:
+                return " ".join(parts)
     return s
 
 
