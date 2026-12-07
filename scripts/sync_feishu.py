@@ -30,10 +30,16 @@ def month_days(ym):
 
 
 def demote_headings(text, shift=2):
-    """把正文标题整体降 shift 级（封顶 6），嵌入月文档时不抢周/日层级。"""
+    """把正文标题整体降 shift 级（封顶 6），嵌入月文档时不抢周/日层级。
+    代码围栏内的 # 注释行不动，免得被当标题误降。"""
     out = []
+    in_fence = False
     for ln in (text or "").splitlines():
-        m = re.match(r"^(#{1,6})\s", ln)
+        if ln.lstrip().startswith("```"):
+            in_fence = not in_fence
+            out.append(ln)
+            continue
+        m = None if in_fence else re.match(r"^(#{1,6})\s", ln)
         if m:
             lvl = min(len(m.group(1)) + shift, 6)
             ln = "#" * lvl + ln[len(m.group(1)):]
@@ -168,10 +174,14 @@ def main():
         obj = lib.parse_json_output(out) if rc == 0 else None
         new_id = None
         if isinstance(obj, dict):
-            doc = (obj.get("data") or {}).get("document") or {}
-            new_id = doc.get("document_id") or doc.get("docx_token")
+            data = obj.get("data") or {}
+            doc = data.get("document") or {}
+            new_id = (doc.get("document_id") or doc.get("docx_token")
+                      or data.get("document_id") or data.get("doc_token")
+                      or obj.get("document_id") or obj.get("doc_token"))
         if not new_id:
             print("创建文档失败。手动兜底：打开个人飞书 → 新建文档「日记 %s」→ 粘贴 %s" % (args.month, fpath))
+            print("stdout: " + out[-400:])
             print("stderr: " + err[-400:])
             return
         st[args.month] = {"doc_id": new_id, "body_hash": h,
@@ -188,7 +198,9 @@ def main():
     obj = lib.parse_json_output(out) if rc == 0 else None
     result = ((obj or {}).get("data") or {}).get("result", "")
     if rc == 0 and result in ("success", "partial_success"):
-        st[args.month] = {"doc_id": doc_id, "body_hash": h,
+        # partial_success 内容不完整：不写新 hash，下次 sync 会再渲染整月重试
+        rec_hash = h if result == "success" else rec.get("body_hash", "")
+        st[args.month] = {"doc_id": doc_id, "body_hash": rec_hash,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result}
         save_sync_state(cfg, st)

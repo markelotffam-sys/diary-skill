@@ -23,7 +23,7 @@
 
 ## 降噪规则（进 digest 前过滤，raw 全量保留）
 
-- `config.ignored_chats` 命中（chat_id 或群名子串）→ 不进 digest。
+- `config.ignored_chats` 命中（chat_id 或群名子串）→ 不进 digest（API 拉取前就预跳过，不浪费请求）。
 - 发送者是机器人（`--exclude-sender-type bot` 已挡一层；再按 sender 字段特征兜一层）→ 不进 digest。
 - 群聊里：我（`my_id`）当天没发过言、也没被 @ → 整群不进 digest。
 - 单条消息截 500 字；digest 超 25KB 在文件头警告「先降噪再生成」。

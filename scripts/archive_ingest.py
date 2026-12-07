@@ -31,6 +31,10 @@ def ingest_file(cfg, path, force=False, dry_run=False):
     source = meta["source"]
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
         return "REJECT", "date 非法（应 YYYY-MM-DD，现 %r）" % date_str
+    try:
+        lib.parse_date(date_str)
+    except ValueError:
+        return "REJECT", "date 非真实日期（%r）" % date_str
     if not re.match(r"^[A-Za-z0-9_\-]+$", source):
         return "REJECT", "source 含非法字符（只许字母数字_-，现 %r）" % source
     h = lib.body_hash(body)

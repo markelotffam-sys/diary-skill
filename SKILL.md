@@ -43,7 +43,7 @@ python scripts/collect_feishu.py --date <今天>
 
 ### `/diary backfill --from 2026-01-05 [--to <今天>] [--pilot]`
 **先完整读 [`references/backfill.md`](references/backfill.md)** 再动手。要点：
-- 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；每生成完一天跑 `python scripts/mark_state.py <date> --status generated --summary "…"` 推状态；
+- 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；每生成完一天跑 `python scripts/mark_state.py <date> --status generated` 推状态（summary/open_loops 自动从产物 frontmatter 读），生成失败用 `--status gen_failed`；
 - `--pilot` = 只跑最早 3 天 + 最近 7 天，**全量前强烈建议先跑**（验证 150 天前消息是否还在、单日材料量、生成质量）；
 - 状态机 `$DATA/cache/backfill_state.json`，支持中断续跑；失败日 `--retry-failed` 重跑（上限 3 次）；
 - 长任务用后台方式跑，定期报进度；完成后汇总成功/失败清单。

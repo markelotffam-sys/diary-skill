@@ -8,9 +8,10 @@
   │   collect_feishu.py --start S --end E --resume
   │   → $DATA/cache/raw/<date>.json + digest/<date>.md
   │   → backfill_state.json: day.status = fetched | failed
+  │      (failed=采集失败；生成失败记 gen_failed，不重采集)
   └─ 阶段二 生成（子代理，并发 ≤3）
       逐日派子代理读 digest/raw → 写 $DATA/outbox/diary_<date>.md
-      → mark_state.py <date> --status generated|failed 推进状态
+      → mark_state.py <date> --status generated|gen_failed 推进状态
 ```
 
 **两阶段解耦的理由**：API 只打一遍，生成重跑不碰接口；采集失败日可单独重试。
@@ -35,10 +36,10 @@
 }
 ```
 
-- `status`：`pending` → `fetched` → `generated`；任一步失败记 `failed` + `retries++`。
-- `--resume`：跳过 `fetched`/`generated`；`failed` 会自动重试，上限 3 次。
+- `status`：`pending` → `fetched` → `generated`；**采集失败**记 `failed` + `retries++`（上限 3），**生成失败**记 `gen_failed`（直接重跑生成，不重采集、不占采集重试预算）。
+- `--resume`：跳过 `fetched`/`generated`/`gen_failed`；`failed` 会自动重试但跳过已重试 3 次的。
 - `--retry-failed`：只重跑 `failed`（且重试未满 3 次）。
-- 生成完一天就跑 `python scripts/mark_state.py <date> --status generated --summary "一句话" --loops "未收尾"`——同时更新状态机和工作机临时索引。
+- 生成完一天就跑 `python scripts/mark_state.py <date> --status generated`——summary/open_loops 缺省自动从 `outbox/diary_<date>.md` 的 frontmatter 读，同时更新状态机和工作机临时索引；生成失败用 `--status gen_failed`。
 
 ## 子代理粒度与提示词
 

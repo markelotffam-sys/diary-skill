@@ -209,7 +209,8 @@ def load_state(cfg):
 def save_state(cfg, st):
     p = state_path(cfg)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".tmp"
+    # tmp 带 pid：并发调用（Phase 2 子代理）时避免互相覆盖
+    tmp = "%s.%d.tmp" % (p, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=2)
     os.replace(tmp, p)
