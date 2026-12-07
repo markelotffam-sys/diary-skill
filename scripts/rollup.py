@@ -105,8 +105,9 @@ def main():
         sys.exit("需要 --month / --week / --from+--to")
 
     rows = collect(cfg["data_dir"], days)
-    empties = [d for d, m, _ in rows if m and m.get("status") == "empty"]
-    missing = [d for d, m, _ in rows if m is None]
+    # 空日/缺失按天计（同日多来源别重复计数）；占位 []/无/- 不算内容
+    empties = {d for d, m, _ in rows if m and m.get("status") == "empty"}
+    missing = {d for d, m, _ in rows if m is None}
     people = Counter()
     loops = []
     lines = []
@@ -114,10 +115,12 @@ def main():
         if not meta:
             lines.append("- %s %s 〔无条目〕" % (d.isoformat(), lib.weekday_zh(d)))
             continue
-        for p in [x.strip() for x in re.split(r"[;；]", meta.get("people") or "") if x.strip()]:
+        for p in [x.strip() for x in re.split(r"[;；]", meta.get("people") or "")
+                  if x.strip() and x.strip() not in ("[]", "无", "-")]:
             people[p] += 1
-        if meta.get("open_loops"):
-            loops.append((d.isoformat(), meta["open_loops"]))
+        lp = str(meta.get("open_loops") or "").strip()
+        if lp and lp not in ("[]", "无", "-"):
+            loops.append((d.isoformat(), lp))
         lines.append("- %s %s [%s] %s%s" % (
             d.isoformat(), lib.weekday_zh(d), meta.get("source", "?"),
             meta.get("summary_1line", ""),

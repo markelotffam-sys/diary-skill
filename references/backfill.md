@@ -41,7 +41,7 @@
 ```
 
 - `status`：`pending` → `fetched` → `generated`；**采集失败**记 `failed` + `retries++`（上限 3），**生成失败**记 `gen_failed`（直接重跑生成，不重采集、不占采集重试预算）。
-- `--resume`：跳过 `fetched`/`generated`/`gen_failed`；`failed` 会自动重试但跳过已重试 3 次的。
+- `--resume`：跳过 `generated` 与 raw 还在的 `fetched`/`gen_failed`（**raw 缺失会重采兜底**，不是绝不打接口）；`failed` 会自动重试但跳过已重试 3 次的。
 - `--retry-failed`：只重跑 `failed`（且重试未满 3 次；配 `--force` 可越过上限强推）。
 - 采集把关（防静默丢数据）：发现降级（chat-list 兜底）、会话拉取全败/过半失败、错误信封/空输出，一律标 `failed` 而不是 `fetched`；`--force` 重抓失败不会覆盖旧 raw（好件保留，本次存 `*.failed.json`）。
 - 生成完一天就跑 `python scripts/mark_state.py <date> --status generated`——summary/open_loops 缺省自动从 `outbox/diary_<date>.md` 的 frontmatter 读，同时更新状态机和工作机临时索引；生成失败用 `--status gen_failed`。**mark_state 只许主流程串行调用**（状态文件无锁，并发写会丢更新）；生成子代理只写自己的 outbox 文件，不自己推状态。标 `generated` 前脚本会验产物：文件在、frontmatter 可解析、date 与命令一致、summary_1line 非空，不满足直接非零退出（`--force` 才放行）；failed 日不许直接标 generated（同拦）。
@@ -57,7 +57,8 @@
   1. {skill}/references/template.md（模板与规则，全文照办）
   2. {data}/cache/digest/{date}.md（digest 缺失/太乱/超 25KB 才改读 cache/raw/{date}.json，
      且只读我（my_id）发言或被 @ 的会话分片，逐片读完再写；单条消息超 500 字截断）
-  3. {data}/cache/index.md 里**严格早于 {date}** 的最近 3 个已生成日的 open_loops 行（若有，合计 ≤150 字；严禁读 {date} 当天或之后的行——那会把未来的未完事项写进过去）
+  3. {data}/cache/index.md 里**严格早于 {date}** 的最近 3 个已生成日的 open_loops 行（若有，合计 ≤150 字；3 行只作背景，续写凭据只看最近一行；严禁读 {date} 当天或之后的行——那会把未来的未完事项写进过去）
+  4. 我的 open_id = {my_id}（主流程填入；只在 raw 分片过滤时用，别写进日记）
 写（只写这一个文件）：
   {data}/outbox/diary_{date}.md
 硬约束：
@@ -65,7 +66,7 @@
   - 正文 600–900 字（材料确实稀少的日子宁可写短并在概览注明，禁编造凑字——见 template「内容红线」）；真名直书，不脱敏不匿名；
   - 反思≥1、建议≥1：现象→根因→可验证动作，禁 template 里的空话黑名单；无真问题写「今日无显著阻塞」；
   - frontmatter 必填七字段：schema_version: 1 / date: {date} / source: feishu / generated_at: <ISO 时刻> / content_hash: auto / status: normal（无材料日 empty）/ summary_1line: <一句话，空日固定「今日无事」>；可选 open_loops、people——**必须单行**，多项用「; 」分隔，禁止写成多行列表。当天无任何材料则 status: empty + 正文「今日无事」。
-  - open_loops 承接/关闭：按 template「open_loops 写法」办——只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；超 7 天无提及默认过期关闭（正文一句交代）；空日有未闭合 loop 原样抄进 open_loops。
+  - open_loops 承接/关闭：按 template「open_loops 写法」办——每条带活跃日期戳 `（MM-DD）`，推进才更新戳；只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；`目标日 − 日期戳 > 7 天` 过期关闭（正文一句交代）；空日有未闭合 loop 连日期戳原样抄进 open_loops。
 完成后只报告一行：`{date} OK|EMPTY|FAIL <原因>`。
 ```
 

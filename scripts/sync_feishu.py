@@ -52,7 +52,11 @@ def load_entry(data_dir, d):
     metas = []
     for p in sorted(glob.glob(os.path.join(data_dir, "entries", "*", ds + ".md"))):
         meta, body = lib.parse_frontmatter(lib.read_text(p))
-        metas.append((meta or {}, body or "", p))
+        if meta is None:
+            # 坏 frontmatter 显式标记（与 rollup 一致）：别把裸 frontmatter 无标记渲进云文档
+            meta = {"source": "?", "summary_1line": "〔frontmatter 损坏：%s〕" % os.path.basename(p)}
+            body = "〔frontmatter 损坏：%s〕\n%s" % (os.path.basename(p), (body or "").strip())
+        metas.append((meta, body or "", p))
     return metas
 
 
@@ -129,8 +133,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", args.month):
+    m = re.match(r"^(\d{4})-(\d{1,2})$", args.month or "")
+    if not m or not 1 <= int(m.group(2)) <= 12:
         sys.exit("--month 格式应为 YYYY-MM（如 2026-12），现 %r" % args.month)
+    args.month = "%s-%02d" % (int(m.group(1)), int(m.group(2)))  # 归一化 2026-1 → 2026-01（与 rollup 一致）
 
     cfg = lib.load_config()
     if cfg.get("role") != "personal":
@@ -156,6 +162,8 @@ def main():
         print("缺条目日期（跳过）：", ", ".join(missing))
     if rec.get("body_hash") == h and doc_id and rec.get("doc_id") == doc_id:
         print("已是最新，无需写入。")
+        print("（若云文档已被删/移走：删 sync_state.json 里该月记录再 sync 强制重建，"
+              "或 --doc <新TOKEN> 指到新文档）")
         return
 
     sync_dir = os.path.join(cfg["data_dir"], "reviews", "_sync")
@@ -206,14 +214,20 @@ def main():
             print("stdout: " + out[-400:])
             print("stderr: " + err[-400:])
             sys.exit(1)
-        # partial_success 首版不完整：body_hash 记空，下次 sync 整月重写，别让哈希骗过自检
+        # result 只认 ""/success 为完整成功（与 update 路径对齐）；partial_success 及一切
+        # 未知非空值都按首版不完整处理：body_hash 记空、留 create.log、退 1，别让哈希骗过自检
+        ok_result = result in ("", "success")
         st[args.month] = {"doc_id": new_id,
-                          "body_hash": "" if result == "partial_success" else h,
+                          "body_hash": h if ok_result else "",
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "created"}
         save_sync_state(cfg, st)
-        if result == "partial_success":
-            print("已创建文档但首版不完整（partial_success）：%s；下次 sync 会整月重写补齐" % new_id)
+        if not ok_result:
+            log = os.path.join(sync_dir, args.month + ".create.log")
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("rc=%s result=%s\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (rc, result or "?", out, err))
+            print("已创建文档但首版不完整/异常（result=%s）：%s；下次 sync 会整月重写补齐；日志 %s"
+                  % (result or "?", new_id, log))
             sys.exit(1)
         print("已创建文档并同步首版：%s" % new_id)
         return
@@ -250,6 +264,12 @@ def main():
         log = os.path.join(sync_dir, args.month + ".update.log")
         with open(log, "w", encoding="utf-8") as f:
             f.write("rc=%s result=%s\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (rc, result or "?", out, err))
+        # 失败也先记 doc_id（--doc 修复时 state 可能没记录）：下次 sync 走 update 而不是
+        # 再 create 一篇重复「日记 YYYY-MM」；body_hash 记空强制下次重写
+        st[args.month] = {"doc_id": doc_id, "body_hash": "",
+                          "synced_at": datetime.now().isoformat(timespec="seconds"),
+                          "result": "update_failed"}
+        save_sync_state(cfg, st)
         print("写入失败（rc=%s result=%s）。日志：%s" % (rc, result or "?", log))
         print("手动兜底：打开文档「日记 %s」粘贴 %s" % (args.month, fpath))
         print("stderr: " + err[-400:])

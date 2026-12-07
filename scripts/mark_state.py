@@ -33,6 +33,8 @@ def main():
 
     cfg = lib.load_config()
     lib.ensure_data_dirs(cfg)
+    if cfg.get("role") != "work":
+        print("警告：config.role=%r 不是 work——mark_state 是工作机补记工具，在个人机跑会污染 backfill_state" % cfg.get("role"))
     args.date = lib.parse_date(args.date).isoformat()  # 归一化：2026-7-8 → 2026-07-08，防状态键错位
 
     cur = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("status")
@@ -65,6 +67,12 @@ def main():
             if meta.get("date") != args.date and not args.force:
                 sys.exit("拒绝：产物 frontmatter date=%r 与 %s 不一致（子代理写错日期？先修再标）"
                          % (meta.get("date"), args.date))
+            if str(meta.get("schema_version", "")).strip() != "1" and not args.force:
+                sys.exit("拒绝：产物 schema_version=%r 不是 1（先修产物；确要推进加 --force）"
+                         % meta.get("schema_version"))
+            if str(meta.get("status", "")).strip() not in ("normal", "empty") and not args.force:
+                sys.exit("拒绝：产物 status=%r 不在 normal/empty（先修产物；确要推进加 --force）"
+                         % meta.get("status"))
             if not (body or "").strip() and not args.force:
                 sys.exit("拒绝：产物正文为空 %s（半成品？先补正文再标；确要推进加 --force）" % outp)
 
@@ -90,8 +98,12 @@ def main():
     if args.status == "generated":
         summary = args.summary or str(meta.get("summary_1line", "") or "")
         loops = args.loops or str(meta.get("open_loops", "") or "")
+        # 占位不算内容（模板要求无内容省略字段）：别让 []/无/- 污染索引与后续承接
+        if loops.strip() in ("[]", "无", "-"):
+            print("警告：open_loops 是占位 %r，按空处理" % loops.strip())
+            loops = ""
         if summary or loops:
-            lib.update_index(cfg["data_dir"], args.date, "feishu",
+            lib.update_index(cfg["data_dir"], args.date, meta.get("source") or "feishu",
                              summary, loops, index_dir="cache")
             print("已记 cache/index.md")
     print("%s → %s" % (args.date, args.status))

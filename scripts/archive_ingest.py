@@ -41,6 +41,8 @@ def ingest_file(cfg, path, force=False, dry_run=False):
             fn.group(1), date_str)
     if not re.match(r"^[A-Za-z0-9_\-]+$", source):
         return "REJECT", "source 含非法字符（只许字母数字_-，现 %r）" % source
+    if not (body or "").strip():
+        return "REJECT", "正文为空（半成品不入库；补正文再归档）"
     h = lib.body_hash(body)
     meta["content_hash"] = h
     dest_dir = os.path.join(cfg["data_dir"], "entries", source)
@@ -52,7 +54,9 @@ def ingest_file(cfg, path, force=False, dry_run=False):
             old_text = f.read()
         old_meta, old_body = lib.parse_frontmatter(old_text)
         old_meta = old_meta or {}
-        old_h = old_meta.get("content_hash") or lib.body_hash(old_body)
+        # 哈希一律按旧件正文重算，不信 frontmatter 里的旧值（人工改过正文但没改哈希时，
+        # 信旧值会把不同内容误判成 SKIP）
+        old_h = lib.body_hash(old_body or "")
         # 人工只改 frontmatter（摘要/loop/人物）也要入库：正文哈希不变但元数据变了 → 走覆盖
         meta_same = all(str(old_meta.get(k, "")) == str(meta.get(k, ""))
                         for k in ("summary_1line", "open_loops", "people", "status"))

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -168,17 +168,19 @@ def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
             last = (p.returncode, p.stdout or "", p.stderr or "")
         except Exception as e:  # noqa: BLE001
             last = (1, "", str(e))
-        if last[0] == 0:
-            # rc=0 也可能是瞬态错误信封（如限速）：信封+瞬态标记才续试，否则原样返回给上层判失败
-            obj = parse_json_output(last[1])
-            if not payload_bad(obj):
-                return last
-        # 只在失败时判瞬态（限速/超时/断网）；聊天正文提到 rate_limit 不会误触发
+        # 瞬态痕迹（限速/超时/断网）只在失败路径起作用；成功载荷先返回，聊天正文提到
+        # rate_limit 不会误触发
         combined = (last[1] + last[2]).lower()
         transient = any(t in combined for t in (
             "99991400", "rate_limit", "rate limit", "frequency",
             "timed out", "timeout", "connection"))
-        if not transient:
+        if last[0] == 0:
+            # rc=0 也可能是瞬态错误信封（如限速）：信封+瞬态标记才续试，否则原样返回给上层判失败
+            obj = parse_json_output(last[1])
+            if not payload_bad(obj) and (obj is not None or not transient):
+                # 有可解析载荷原样交上层；完全空输出且 stderr 带瞬态字眼才续试（防限速伪装成功）
+                return last
+        elif not transient:
             return last
     return last
 
@@ -283,7 +285,19 @@ def update_index(data_dir, date_str, source, summary, loops="", index_dir=""):
 
 # ---------- 宽容字段抽取（digest 用，raw 始终是事实源） ----------
 
-def msg_time_str(m):
+def _tz_from_offset(s):
+    """'+08:00' → timezone 对象；解析不出返回 None（退回本地时区）。"""
+    mt = re.match(r"^([+-])(\d{2}):?(\d{2})$", str(s or ""))
+    if not mt:
+        return None
+    mins = (int(mt.group(2)) * 60 + int(mt.group(3))) * (1 if mt.group(1) == "+" else -1)
+    return timezone(timedelta(minutes=mins))
+
+
+def msg_time_str(m, tz_offset=None):
+    """消息时间 HH:MM。tz_offset（如 '+08:00'，取 config.timezone_offset）优先，
+    缺省退回进程本地时区——工作机 OS 时区不对时消息时间会整体偏移。"""
+    tz = _tz_from_offset(tz_offset)
     for k in ("create_time", "created_at", "time", "timestamp"):
         v = m.get(k)
         if v is None:
@@ -292,10 +306,16 @@ def msg_time_str(m):
         if s.isdigit() and len(s) >= 10:
             try:
                 ts = int(s) / (1000 if len(s) >= 13 else 1)
-                return datetime.fromtimestamp(ts).strftime("%H:%M")
+                dt = datetime.fromtimestamp(ts, tz) if tz else datetime.fromtimestamp(ts)
+                return dt.strftime("%H:%M")
             except (OSError, ValueError, OverflowError):
                 return s
         if "T" in s:
+            if tz:
+                try:
+                    return datetime.fromisoformat(s).astimezone(tz).strftime("%H:%M")
+                except ValueError:
+                    pass
             return s[11:16]
         return s[:16]
     return "??:??"
@@ -389,14 +409,19 @@ def msg_text(m):
     s = str(content)
     if s.startswith("{") or s.startswith("["):
         obj = parse_json_output(s)
-        if isinstance(obj, dict):
-            t = _msg_from_obj(obj)
+        if isinstance(obj, (dict, list)):
+            t = _msg_from_obj(obj) if isinstance(obj, dict) else None
             if t:
                 return t
-        elif isinstance(obj, list):
             parts = walk_collect(obj, "text", [])
             if parts:
                 return " ".join(parts)
+            # 与 dict 分支同权兜底：再扫常见展示键（字符串化卡片/富文本），仍无则原样返回 JSON 串
+            parts = []
+            for k in ("content", "title", "desc", "name"):
+                walk_collect(obj, k, parts)
+            if parts:
+                return " ".join(dict.fromkeys(parts))
     return s
 
 

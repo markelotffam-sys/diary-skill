@@ -27,7 +27,7 @@ metadata:
 
 ## 1. 生成规则（work 模式一切生成任务通用）——先读 [`references/template.md`](references/template.md)
 
-1. **无状态**：只许依赖 ①当天材料（`cache/raw/<date>.json` 或 `cache/digest/<date>.md`）②template 与 config 上限 ③可选 `cache/index.md`（工作机临时索引，`mark_state.py --summary/--loops` 维护）里**严格早于目标日期**的最近 3 个已生成日的 `open_loops` 行（合计 ≤150 字）。**禁止读旧日记正文，禁止读任何人物小传，禁止读目标日期当天或之后的 index 行**。
+1. **无状态**：只许依赖 ①当天材料（`cache/raw/<date>.json` 或 `cache/digest/<date>.md`）②template 与 config 上限 ③可选 `cache/index.md`（工作机临时索引，`mark_state.py --summary/--loops` 维护）里**严格早于目标日期**的最近 3 个已生成日的 `open_loops` 行（合计 ≤150 字；3 行只作背景，**续写凭据只看其中最近一日的那一行**，见 template「open_loops 写法」）。**禁止读旧日记正文，禁止读任何人物小传，禁止读目标日期当天或之后的 index 行**。
 2. 正文 600–900 字（config `min/max_body_chars`）；真名直书；不脱敏、不匿名。
 3. 反思 ≥1、建议 ≥1：`现象 → 根因 → 可验证动作`，绑定当天真实事件；空话黑名单见 template；无真问题写「今日无显著阻塞」。
 4. frontmatter 必填字段见 [`references/archive-rules.md`](references/archive-rules.md)；无痕迹日 `status: empty` + 正文「今日无事」。
@@ -39,7 +39,7 @@ metadata:
 ```
 python scripts/collect_feishu.py --date <今天> --force   # --force：当天可反复跑刷新最新材料，否则已 fetched 会跳过
 ```
-然后按生成规则写 `$DATA/outbox/diary_<今天>.md`（材料读 digest，乱就读 raw）。收尾提醒用户把 outbox 文件带回个人机录入。
+然后按生成规则写 `$DATA/outbox/diary_<今天>.md`（材料读 digest，乱就读 raw），生成完跑 `python scripts/mark_state.py <今天> --status generated` 推进状态（当天 open_loops 才会进 index 供明天承接；生成失败用 `--status gen_failed`）。收尾提醒用户把 outbox 文件带回个人机录入。
 
 ### `/diary backfill --from 2026-01-05 [--to <今天>] [--pilot]`
 **先完整读 [`references/backfill.md`](references/backfill.md)** 再动手。要点：
