@@ -70,6 +70,14 @@ def read_text(path):
         return f.read()
 
 
+def write_text_atomic(path, text):
+    """tmp+os.replace 原子写：防写一半被 kill 留下半截文件（半截 raw 会被当好件跳过）。"""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
 def parse_frontmatter(text):
     """返回 (meta dict|None, body str)。容忍 BOM；值两端成对引号剥掉。"""
     text = (text or "").lstrip("﻿")
@@ -168,17 +176,17 @@ def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
             last = (p.returncode, p.stdout or "", p.stderr or "")
         except Exception as e:  # noqa: BLE001
             last = (1, "", str(e))
-        # 瞬态痕迹（限速/超时/断网）只在失败路径起作用；成功载荷先返回，聊天正文提到
+        # 瞬态痕迹（限速/超时/断网）只在失败路径起作用；正常载荷先返回，聊天正文提到
         # rate_limit 不会误触发
         combined = (last[1] + last[2]).lower()
         transient = any(t in combined for t in (
             "99991400", "rate_limit", "rate limit", "frequency",
             "timed out", "timeout", "connection"))
         if last[0] == 0:
-            # rc=0 也可能是瞬态错误信封（如限速）：信封+瞬态标记才续试，否则原样返回给上层判失败
+            # rc=0 也可能是瞬态错误信封/限速伪装：只有「空输出或错误信封」且带瞬态字眼才续试；
+            # 正常载荷、非瞬态错误信封一律原样返回（其余错误立停，别 4 倍退避白跑接口）
             obj = parse_json_output(last[1])
-            if not payload_bad(obj) and (obj is not None or not transient):
-                # 有可解析载荷原样交上层；完全空输出且 stderr 带瞬态字眼才续试（防限速伪装成功）
+            if not transient or (obj is not None and not payload_bad(obj)):
                 return last
         elif not transient:
             return last
@@ -188,6 +196,15 @@ def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
 def payload_empty_shell(obj):
     """完全空壳（零键 dict）：大概率是输出退化，不许当「0 条」。[] 是合法空结果。"""
     return isinstance(obj, dict) and len(obj) == 0
+
+
+def payload_success_shell(obj):
+    """「成功壳」：键全是信封字段（ok/code/msg…）却没有任何内容字段——看似成功实为退化输出。
+    辅助通道（日程/视频/纪要/邮件）拿它当「无数据」会静默丢材料，按失败记 errors。"""
+    if not isinstance(obj, dict) or not obj:
+        return False
+    envelope = {"ok", "code", "msg", "message", "success", "request_id", "trace_id"}
+    return all(k in envelope for k in obj)
 
 
 def payload_bad(obj):
@@ -247,12 +264,30 @@ def save_state(cfg, st):
     os.replace(tmp, p)
 
 
+def drop_index_rows(data_dir, date_str):
+    """清掉该日的索引行（状态离开 generated 时用）：重做中的日子别被后 3 天当
+    「最近已生成日」承接旧 open_loops（僵尸 loop 复活）。工作机临时索引 cache/ 同清。"""
+    pat = re.compile(r"^- %s \[" % re.escape(date_str))
+    for idx in (os.path.join(data_dir, "index.md"),
+                os.path.join(data_dir, "cache", "index.md")):
+        if not os.path.exists(idx):
+            continue
+        lines = read_text(idx).splitlines()
+        kept = [ln for ln in lines if not pat.match(ln)]
+        if len(kept) != len(lines):
+            write_text_atomic(idx, "\n".join(kept) + "\n")
+
+
 def set_day_state(cfg, date_str, **kw):
     st = load_state(cfg)
     day = st.setdefault("days", {}).setdefault(date_str, {"status": "pending", "retries": 0})
     day.update(kw)
     day["updated_at"] = datetime.now().isoformat(timespec="seconds")
     save_state(cfg, st)
+    if day.get("status") != "generated":
+        # 状态离开 generated → 该日索引行作废（重做完成 mark_state 标 generated 时才重写行），
+        # 防 stale 摘要/loop 被后续生成当「最近已生成日」承接
+        drop_index_rows(cfg["data_dir"], date_str)
 
 
 # ---------- index ----------
@@ -279,8 +314,7 @@ def update_index(data_dir, date_str, source, summary, loops="", index_dir=""):
         out.append(line)
     head = [ln for ln in out if not re.match(r"^- \d{4}-\d{2}-\d{2} \[", ln)]
     dated = sorted([ln for ln in out if re.match(r"^- \d{4}-\d{2}-\d{2} \[", ln)])
-    with open(idx, "w", encoding="utf-8") as f:
-        f.write("\n".join(head + dated) + "\n")
+    write_text_atomic(idx, "\n".join(head + dated) + "\n")
 
 
 # ---------- 宽容字段抽取（digest 用，raw 始终是事实源） ----------
@@ -313,7 +347,11 @@ def msg_time_str(m, tz_offset=None):
         if "T" in s:
             if tz:
                 try:
-                    return datetime.fromisoformat(s).astimezone(tz).strftime("%H:%M")
+                    s2 = s.replace("Z", "+00:00")  # 3.8–3.10 的 fromisoformat 不认尾 Z
+                    dt = datetime.fromisoformat(s2)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=tz)  # 无偏移按目标时区理解
+                    return dt.astimezone(tz).strftime("%H:%M")
                 except ValueError:
                     pass
             return s[11:16]

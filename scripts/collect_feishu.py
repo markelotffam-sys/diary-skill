@@ -89,27 +89,47 @@ def chat_pairs(obj):
 
 
 def truncation_flags(o):
-    """递归找翻页截断迹象：has_more 为真或 page_token 非空（--page-all 有约 40 页上限）。"""
+    """找翻页截断迹象（--page-all 有约 40 页上限）。
+    只在信封 dict 层找（不进列表——消息对象里的同名键不算）；同层 has_more 显式为假时
+    该层 page_token（末页游标）不算截断。"""
     hits = []
 
     def rec(x):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                kl = str(k).lower()
-                if kl in ("has_more", "hasmore"):
-                    if v is True or str(v).lower() == "true":
-                        hits.append(str(k))
-                elif kl in ("page_token", "pagetoken", "next_page_token", "nextpagetoken"):
-                    if isinstance(v, str) and v.strip():
-                        hits.append(str(k))
-                else:
-                    rec(v)
-        elif isinstance(x, list):
-            for it in x:
-                rec(it)
+        if not isinstance(x, dict):
+            return
+        kl_map = {str(k).lower(): v for k, v in x.items()}
+        hm = kl_map.get("has_more", kl_map.get("hasmore"))
+        hm_false = hm is False or str(hm).lower() == "false"
+        for kl in ("has_more", "hasmore"):
+            if kl in kl_map and (kl_map[kl] is True or str(kl_map[kl]).lower() == "true"):
+                hits.append(kl)
+        if not hm_false:
+            for kl in ("page_token", "pagetoken", "next_page_token", "nextpagetoken"):
+                v = kl_map.get(kl)
+                if isinstance(v, str) and v.strip():
+                    hits.append(kl)
+        for k, v in x.items():
+            if isinstance(v, dict):
+                rec(v)
 
     rec(o)
     return hits
+
+
+def found_msg_key(o):
+    """递归看有没有消息列表键（区分「消息列表为空」与「根本没找到列表」）。
+    顶层 list 本身就是结果列表（[] 是合法空结果）；只沿 extract_messages 认识的
+    键（messages/items/list/data）下潜，探测范围与抽取范围一致。"""
+    if isinstance(o, list):
+        return True
+    if isinstance(o, dict):
+        for k in ("messages", "items", "list", "data"):
+            v = o.get(k)
+            if isinstance(v, list):
+                return True
+            if isinstance(v, dict) and found_msg_key(v):
+                return True
+    return False
 
 
 def _chatlist_fetch(cfg, dry):
@@ -127,10 +147,11 @@ def _chatlist_fetch(cfg, dry):
         if rc2 == 0:
             limit = int(cfg.get("max_chats_scan", 60))
             obj2 = lib.parse_json_output(out2)
-            if obj2 is None or payload_bad(obj2) or (lib.payload_empty_shell(obj2) and not dry):
-                # 解析失败/错误信封/空壳别缓存空表：保持 None 待下次重试
+            pairs = chat_pairs(obj2) if obj2 else []
+            if obj2 is None or payload_bad(obj2) or (not dry and not found_msg_key(obj2) and not pairs):
+                # 解析失败/错误信封/成功壳（无结果列表也抽不出会话）别缓存空表：保持 None 待下次重试
                 return [], ((err2 or "")[-200:] + " | chat-list解析失败: " + (out2 or "")[-200:])
-            _CHATLIST_CACHE = chat_pairs(obj2)[:limit] if obj2 else []
+            _CHATLIST_CACHE = pairs[:limit]
         else:
             # 失败保持 None：下次仍会重试，不让一次瞬断污染整个进程
             return [], ((err2 or out2 or "")[-300:])
@@ -154,7 +175,12 @@ def discover_chats(cfg, d, dry=False):
             disc_err = "messages-search解析失败/错误载荷: " + ((out or err or "")[-2000:] or "空输出")
         else:
             chats = chat_pairs(obj) if obj else []
-            if extract_messages(obj) and not chats:
+            if not dry and not found_msg_key(obj) and not chats:
+                # 非零键「成功壳」（{"ok":true} / {"code":0,"data":{}}）：既无结果列表也
+                # 抽不出会话，别当「0 会话的空日」——走兜底降级（该日会标 failed），
+                # 防限流/字段漂移把 150 天批量静默写成假空日
+                disc_err = "messages-search 成功壳/无结果列表: " + ((out or "")[-2000:] or "空输出")
+            elif extract_messages(obj) and not chats:
                 # 有消息条目却抽不到 chat_id：字段漂移，当错误别当空日（否则 150 天全成假空日）
                 disc_err = "有消息条目但抽不到 chat_id: " + (out or "")[-2000:]
             elif truncation_flags(obj):
@@ -195,7 +221,8 @@ def pull_chat_window(cfg, cid, start, end, dry, depth=0):
                                     "尾部可能缺失（%s~%s）" % (start, end))
     try:
         s_, e_ = datetime.fromisoformat(start), datetime.fromisoformat(end)
-        mid = s_ + (e_ - s_) / 2
+        # 中点取整到秒：isoformat 带微秒（.500000）可能不被 lark-cli 认，分片会整体空转
+        mid = (s_ + (e_ - s_) / 2).replace(microsecond=0)
         mid_s = mid.isoformat()
     except ValueError:
         return rc, data, out, err, "翻页截断且时间戳无法解析再分（%s~%s），尾部可能缺失" % (start, end)
@@ -205,7 +232,7 @@ def pull_chat_window(cfg, cid, start, end, dry, depth=0):
     rc2, d2, o2, e2, w2 = pull_chat_window(cfg, cid, mid_s, end, dry, depth + 1)
     if (rc1 != 0 or rc2 != 0 or d1 is None or d2 is None
             or payload_bad(d1) or payload_bad(d2)
-            or lib.payload_empty_shell(d1) or lib.payload_empty_shell(d2)):
+            or not found_msg_key(d1) or not found_msg_key(d2)):
         # 分片有失败：保留全量原结果 + 明示风险（宁可截断可见，别静默丢一半）
         return rc, data, out, err, ("翻页截断，分片重拉失败（rc %s/%s），保留原结果，尾部可能缺失"
                                     % (rc1, rc2))
@@ -303,12 +330,12 @@ def collect_day(cfg, d, force=False, dry=False):
         if warn:
             # 截断/分片风险明示进 errors：生成时 digest 头会警告，采集后审计能看到
             raw["errors"].append({"channel": "chat:" + cid, "err": warn})
-        # rc=0 但输出不是 JSON（含空输出）或是错误信封/空壳 {}：都当失败，
-        # 别把格式漂移/限速失败当「0 条消息」（静默丢数据）；[] 才是合法空结果。
-        # 载荷里有列表条目却抽 0 条消息 = 信封层级漂移（消息挂第三层），同样当失败
+        # rc=0 但输出不是 JSON（含空输出）、是错误信封，或整份载荷找不到消息列表键
+        # （{"ok":true} / {"code":0,"data":{}} 之类的「成功壳」也算）：都当失败，
+        # 别把格式漂移/限速降级当「0 条消息」（静默丢数据）。[] 与「结果列表键存在
+        # 但为空」才是合法 0 条；辅助列表（warnings/members 等）不算数
         parse_bad = rc == 0 and (data is None or payload_bad(data)
-                                 or (lib.payload_empty_shell(data) and not dry)
-                                 or (not dry and not extract_messages(data) and deep_has_list_items(data)))
+                                 or (not dry and not found_msg_key(data)))
         entry = {"name": name, "rc": rc, "data": data}
         if parse_bad:  # 解析失败/错误信封才留原始输出备查
             entry["stdout"] = out[-20000:]
@@ -332,8 +359,11 @@ def collect_day(cfg, d, force=False, dry=False):
     ):
         rc, out, err = call(cfg, args, dry)
         data = lib.parse_json_output(out) if rc == 0 else None
+        # 辅助通道失败/成功壳只记 errors 不单独判当日 failed（IM 是主料，见 collect-map）；
+        # 但「成功壳」（{"ok":true} 之类纯信封）不许当「无数据」——静默丢材料
         parse_bad = rc == 0 and (data is None or payload_bad(data)
-                                 or (lib.payload_empty_shell(data) and not dry))
+                                 or (lib.payload_empty_shell(data) and not dry)
+                                 or (not dry and lib.payload_success_shell(data)))
         entry = {"rc": rc, "data": data}
         if parse_bad:
             entry["stdout"] = out[-20000:]
@@ -361,19 +391,19 @@ def collect_day(cfg, d, force=False, dry=False):
     if method == "chat-list-fallback":
         status = "failed"  # 发现降级（chat-list 无日期过滤）→ 历史会话不全
 
-    # --force 重抓失败但旧状态是 generated/gen_failed：无条件保留旧状态（raw 可能已按「核验后可删」
-    # 清掉，别拿文件存在性当好件判据），本次结果落 .failed.* 留现场，note 指 --date <D> --force
-    # （--retry-failed 只碰 failed 日，对保留状态的日子不生效）
+    # --force 重抓失败但旧状态是 generated：无条件保留旧状态（产物在，raw 可能已按「核验后
+    # 可删」清掉，别拿文件存在性当判据）；gen_failed 仅在 raw 还在时保留（raw 也没了就如实
+    # 标 failed，让 --retry-failed 接得住）。本次结果落 .failed.* 留现场，note 指 --date <D>
+    # --force（--retry-failed 只碰 failed 日，对保留状态的日子不生效）
     prev_st = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("status", "")
-    if status == "failed" and prev_st in ("generated", "gen_failed"):
+    if status == "failed" and (prev_st == "generated"
+                               or (prev_st == "gen_failed" and os.path.exists(raw_path))):
         os.makedirs(os.path.dirname(raw_path), exist_ok=True)
         fail_raw = raw_path[:-5] + ".failed.json"
-        with open(fail_raw, "w", encoding="utf-8") as f:
-            json.dump(raw, f, ensure_ascii=False, indent=1)
+        lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
         dg_path0 = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
         if os.path.exists(dg_path0):
-            with open(dg_path0[:-3] + ".failed.md", "w", encoding="utf-8") as f:
-                f.write(build_digest(cfg, ds, raw))
+            lib.write_text_atomic(dg_path0[:-3] + ".failed.md", build_digest(cfg, ds, raw))
         lib.set_day_state(cfg, ds, status=prev_st,
                           errors=len(raw["errors"]),
                           note="重抓失败（%d 错误），保留旧材料与旧状态；现场在 *.failed.*，要重来用 --date %s --force"
@@ -381,26 +411,23 @@ def collect_day(cfg, d, force=False, dry=False):
         print("%s 重抓失败：保留旧材料与旧状态 %s（%d 错误，现场 %s）" % (ds, prev_st, len(raw["errors"]), fail_raw))
         return "failed"
 
-    # 写 raw/digest：失败且已有旧好件时保留旧件，本次结果存 .failed.* 备查
+    # 写 raw/digest：失败且已有旧好件时保留旧件，本次结果存 .failed.* 备查。
+    # 原子写（tmp+replace）：防 kill 在写一半时留下半截 raw 被 --resume 当好件跳过
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
     if status == "failed" and os.path.exists(raw_path):
         fail_raw = raw_path[:-5] + ".failed.json"
-        with open(fail_raw, "w", encoding="utf-8") as f:
-            json.dump(raw, f, ensure_ascii=False, indent=1)
+        lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
         print("⚠️ %s 重抓失败：保留旧 raw，本次结果存 %s" % (ds, fail_raw))
     else:
-        with open(raw_path, "w", encoding="utf-8") as f:
-            json.dump(raw, f, ensure_ascii=False, indent=1)
+        lib.write_text_atomic(raw_path, json.dumps(raw, ensure_ascii=False, indent=1))
 
     digest = build_digest(cfg, ds, raw)
     dg_path = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
     os.makedirs(os.path.dirname(dg_path), exist_ok=True)
     if status == "failed" and os.path.exists(dg_path):
-        with open(dg_path[:-3] + ".failed.md", "w", encoding="utf-8") as f:
-            f.write(digest)
+        lib.write_text_atomic(dg_path[:-3] + ".failed.md", digest)
     else:
-        with open(dg_path, "w", encoding="utf-8") as f:
-            f.write(digest)
+        lib.write_text_atomic(dg_path, digest)
 
     n_msg = sum(len(extract_messages(c.get("data")))
                 for c in raw["channels"]["chats"].values() if "data" in c)
@@ -474,13 +501,15 @@ def build_digest(cfg, ds, raw):
                 continue
             sid = lib.msg_sender_id(m)
             txt = lib.msg_text(m)[:MSG_TEXT_LIMIT]
-            senders.add(sid)
+            if sid:
+                senders.add(sid)  # 空 sid 别当独立发言人（降噪判定会误凑人数）
             if my_id:
                 if sid == my_id or my_id in mentioned_ids(m):
                     my_seen = True
             kept.append((m, sid, txt))
-        # 群聊降噪：我没发言也没被 @ → 整会话不进 digest
-        if my_id and not my_seen and len(senders - {my_id}) >= 2 and len(kept) >= 4:
+        # 群聊降噪：我没发言也没被 @ → 整会话不进 digest。阈值取 ≥3 名其他发送者：
+        # 3 人小群（我 + 2 同事）是最小的「我该关心」单元，静默丢弃就是丢数据（宁多勿漏）
+        if my_id and not my_seen and len(senders - {my_id}) >= 3 and len(kept) >= 4:
             continue
         if not kept:
             continue

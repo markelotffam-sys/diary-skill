@@ -44,8 +44,8 @@ python scripts/collect_feishu.py --date <今天> --force   # --force：当天可
 ### `/diary backfill --from 2026-01-05 [--to <今天>] [--pilot]`
 **先完整读 [`references/backfill.md`](references/backfill.md)** 再动手。要点：
 - 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；每生成完一天跑 `python scripts/mark_state.py <date> --status generated` 推状态（summary/open_loops 自动从产物 frontmatter 读），生成失败用 `--status gen_failed`；
-- `--pilot` = 只跑最早 3 天 + 最近 7 天，**全量前强烈建议先跑**（验证 150 天前消息是否还在、单日材料量、生成质量）；
-- 状态机 `$DATA/cache/backfill_state.json`，支持中断续跑；失败日 `--retry-failed` 重跑（上限 3 次，配 `--force` 可越过）；`failed` 的判定包括发现降级、会话拉取过半失败、错误信封/空输出——残缺日不会被标成 `fetched` 混过去；标 `generated` 前 `mark_state.py` 会验产物存在且 frontmatter/date 对得上；
+- `--pilot` = 只跑最早 3 天 + 最近 7 天，**全量前强烈建议先跑**（验证 150 天前消息是否还在、单日材料量、生成质量）；具体采集命令、两段重叠处理见 backfill.md「试点门禁」；
+- 状态机 `$DATA/cache/backfill_state.json`，支持中断续跑；失败日 `--retry-failed` 重跑（上限 3 次，配 `--force` 可越过）；`failed` 的判定（IM 主料通道）包括发现降级、会话拉取全败/过半失败、错误信封/空输出/「成功壳」——残缺日不会被标成 `fetched` 混过去；辅助通道（日程/视频/纪要/邮件）失败只记 raw errors 不单独判 failed；标 `generated` 前 `mark_state.py` 会验产物存在且 frontmatter/date 对得上；
 - 长任务用后台方式跑，定期报进度；完成后汇总成功/失败清单。
 
 ### `/diary collect <date>` / `/diary gen <date>`

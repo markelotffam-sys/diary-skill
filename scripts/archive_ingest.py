@@ -17,6 +17,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diary_lib as lib  # noqa: E402
 
 
+def _loops_for_index(meta):
+    """索引里 open_loops 占位 []/无/- 按空处理（与 mark_state 一致，别写进 index.md）。"""
+    lp = str(meta.get("open_loops") or "").strip()
+    return "" if lp in ("[]", "无", "-") else lp
+
+
 def ingest_file(cfg, path, force=False, dry_run=False):
     text = lib.read_text(path)
     meta, body = lib.parse_frontmatter(text)
@@ -27,6 +33,12 @@ def ingest_file(cfg, path, force=False, dry_run=False):
     missing = [k for k in required if k not in meta or not str(meta[k]).strip()]
     if missing:
         return "REJECT", "缺必填字段: " + ",".join(missing)
+    # 与 mark_state / archive-rules 对齐：schema_version 只认 1、status 只认 normal/empty，
+    # 手改异常件不进个人主库（与空正文一样硬拒，--force 不放行）
+    if str(meta.get("schema_version", "")).strip() != "1":
+        return "REJECT", "schema_version 只认 1（现 %r）" % meta.get("schema_version")
+    if str(meta.get("status", "")).strip() not in ("normal", "empty"):
+        return "REJECT", "status 只认 normal/empty（现 %r）" % meta.get("status")
     date_str = meta["date"]
     source = meta["source"]
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
@@ -64,7 +76,7 @@ def ingest_file(cfg, path, force=False, dry_run=False):
             if not dry_run:
                 # 幂等命中也刷索引：索引缺失/被手改时回填
                 lib.update_index(cfg["data_dir"], date_str, source,
-                                 meta.get("summary_1line", ""), meta.get("open_loops", ""))
+                                 meta.get("summary_1line", ""), _loops_for_index(meta))
             return "SKIP", "已录入且内容一致（%s）" % dest
         if dry_run:
             return "BACKUP", "将覆盖 %s（旧哈希 %s → 新 %s%s）" % (
@@ -86,7 +98,7 @@ def ingest_file(cfg, path, force=False, dry_run=False):
     with open(dest, "w", encoding="utf-8") as f:
         f.write(new_text)
     lib.update_index(cfg["data_dir"], date_str, source,
-                     meta.get("summary_1line", ""), meta.get("open_loops", ""))
+                     meta.get("summary_1line", ""), _loops_for_index(meta))
     return action, note
 
 

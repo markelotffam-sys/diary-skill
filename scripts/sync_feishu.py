@@ -47,6 +47,29 @@ def demote_headings(text, shift=2):
     return "\n".join(out)
 
 
+def min_heading_level(text):
+    """正文里出现过的最高层级标题（数字最小的 # 数）；无标题返回 None。围栏内不算。"""
+    lvl, in_fence = None, False
+    for ln in (text or "").splitlines():
+        if ln.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        m = None if in_fence else re.match(r"^(#{1,6})\s", ln)
+        if m:
+            n = len(m.group(1))
+            lvl = n if lvl is None else min(lvl, n)
+    return lvl
+
+
+def demote_to_level(text, target):
+    """把正文标题整体平移，使正文最高层级标题落在 target 级——写手不管用 # 还是 ##
+    开小节都不会跟上层大纲抢层级（此前固定 shift 会让 ## 小节与 ### 日条目同级）。"""
+    lvl = min_heading_level(text)
+    if lvl is None:
+        return text
+    return demote_headings(text, max(target - lvl, 0))
+
+
 def load_entry(data_dir, d):
     ds = d.isoformat()
     metas = []
@@ -68,7 +91,7 @@ def render_month(data_dir, ym):
         _, body = lib.parse_frontmatter(lib.read_text(month_review))
         parts.append("# 月记")
         parts.append("")
-        parts.append(demote_headings(body.strip(), shift=1))
+        parts.append(demote_to_level(body.strip(), 2))  # 月记正文小节落 ##（与周标题同级，不抢 ### 日条目）
         parts.append("")
 
     weeks = {}
@@ -86,7 +109,7 @@ def render_month(data_dir, ym):
             _, body = lib.parse_frontmatter(lib.read_text(wrev))
             parts.append("### 周记")
             parts.append("")
-            parts.append(demote_headings(body.strip()))
+            parts.append(demote_to_level(body.strip(), 4))
             parts.append("")
         for d in ds_in:
             entries = load_entry(data_dir, d)
@@ -99,7 +122,7 @@ def render_month(data_dir, ym):
             for meta, body, _ in entries:
                 if meta.get("source") and len(entries) > 1:
                     parts.append("〔%s〕" % meta["source"])
-                parts.append(demote_headings(body.strip()))
+                parts.append(demote_to_level(body.strip(), 4))
                 parts.append("")
     return "\n".join(parts).rstrip() + "\n", missing, n_entries
 
@@ -242,12 +265,15 @@ def main():
     if isinstance(obj, dict) and not lib.payload_bad(obj):
         data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
         result = str(data.get("result") or obj.get("result") or "")  # result 兜顶层
-    if rc == 0 and result == "success":
+    # 成功集与 create 对齐：信封正常且 result 缺失也算完整成功（CLI 可能不带 result 字段，
+    # 否则会陷入「云端已写好但每次退 1 重写」的假失败循环）；partial_success/未知值仍按
+    # 失败处理——内容残缺不许骗过「已是最新」自检
+    if rc == 0 and obj is not None and not lib.payload_bad(obj) and result in ("", "success"):
         st[args.month] = {"doc_id": doc_id, "body_hash": h,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
-                          "result": result}
+                          "result": result or "success"}
         save_sync_state(cfg, st)
-        print("同步成功（%s）：%s" % (result, doc_id))
+        print("同步成功（%s）：%s" % (result or "success", doc_id))
     elif rc == 0 and result == "partial_success":
         # 内容不完整：body_hash 清空（不是保留旧值——否则本地回退时会误判「已是最新」），
         # 下次 sync 必重写；退 1 让外层感知残缺
@@ -265,8 +291,9 @@ def main():
         with open(log, "w", encoding="utf-8") as f:
             f.write("rc=%s result=%s\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (rc, result or "?", out, err))
         # 失败也先记 doc_id（--doc 修复时 state 可能没记录）：下次 sync 走 update 而不是
-        # 再 create 一篇重复「日记 YYYY-MM」；body_hash 记空强制下次重写
-        st[args.month] = {"doc_id": doc_id, "body_hash": "",
+        # 再 create 一篇重复「日记 YYYY-MM」；body_hash 记空强制下次重写。
+        # 但原来已有合法 doc_id 时不许被误传的 --doc 顶掉（只在原记录无 doc_id 时回填）
+        st[args.month] = {"doc_id": rec.get("doc_id") or doc_id, "body_hash": "",
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": "update_failed"}
         save_sync_state(cfg, st)

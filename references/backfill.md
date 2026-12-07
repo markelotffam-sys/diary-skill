@@ -18,7 +18,14 @@
 
 ## 试点门禁（--pilot）
 
-先跑 **最早 3 天 + 最近 7 天**，跑完人工核对三件事：
+先跑 **最早 3 天 + 最近 7 天**（采集命令各一条，端点按实际区间替换；生成照常逐日派子代理）：
+
+```bash
+python scripts/collect_feishu.py --start <起点日> --end <起点日+2> --resume     # 最早 3 天
+python scripts/collect_feishu.py --start <今天-6> --end <今天> --resume         # 最近 7 天
+```
+
+补记总跨度不足 10 天时两段会重叠：`--resume` 自动跳过已采日（不会重复打接口），也可直接用一条 `--start <起点日> --end <今天> --resume` 全区间代替两段。跑完人工核对三件事：
 
 1. 最早几天的 raw 里有没有消息（**150 天前消息是否还在是最大未知**，若为空，把补记起点后移到实际可查的第一天）；
 2. 单日材料量与 digest 可读性（超 25KB 的日子生成质量如何）；
@@ -28,7 +35,7 @@
 
 **试点两段的衔接**：最近 7 天生成时，index 里严格更早的已生成日只有最初 3 天（或为空），中间隔了几个月——按「超 7 天无提及默认过期关闭」规则，这些旧 loop 一律当过期处理，别去承接 5 个月前的事项；全量 `--resume` 不会重跑试点日，试点产物觉得不满意就该重生成的单独 `--date <D> --force` 重采重生成。
 
-**采集后审计（全量生成前必做）**：看 `backfill_state.json` 里 `failed` 日的 note、以及 raw 里 `errors` 非空的日期；对「errors 非空但状态是 fetched」的日子人工看一眼 digest 是否残缺。能重采的 `--retry-failed`，确认不可恢复的再决定是否带残缺生成。连续 5 天采集失败脚本会自动中断（退 2）——那是鉴权/网络故障信号，先排障再续跑。
+**采集后审计（全量生成前必做）**：看 `backfill_state.json` 里 `failed` 日的 note、以及 raw 里 `errors` 非空的日期；对「errors 非空但状态是 fetched」的日子人工看一眼 digest 是否残缺。能重采的重采——`failed` 日用 `--retry-failed`，fetched 但残缺的日用 `--date <D> --force` 重采再重新生成（`--retry-failed` 只碰 failed 日，管不到它们），确认不可恢复的再决定是否带残缺生成。连续 5 天采集失败脚本会自动中断（退 2）——那是鉴权/网络故障信号，先排障再续跑。
 
 ## 状态机 `$DATA/cache/backfill_state.json`
 
@@ -43,7 +50,7 @@
 - `status`：`pending` → `fetched` → `generated`；**采集失败**记 `failed` + `retries++`（上限 3），**生成失败**记 `gen_failed`（直接重跑生成，不重采集、不占采集重试预算）。
 - `--resume`：跳过 `generated` 与 raw 还在的 `fetched`/`gen_failed`（**raw 缺失会重采兜底**，不是绝不打接口）；`failed` 会自动重试但跳过已重试 3 次的。
 - `--retry-failed`：只重跑 `failed`（且重试未满 3 次；配 `--force` 可越过上限强推）。
-- 采集把关（防静默丢数据）：发现降级（chat-list 兜底）、会话拉取全败/过半失败、错误信封/空输出，一律标 `failed` 而不是 `fetched`；`--force` 重抓失败不会覆盖旧 raw（好件保留，本次存 `*.failed.json`）。
+- 采集把关（防静默丢数据）：IM 发现降级（chat-list 兜底）、会话拉取全败/过半失败、IM 的错误信封/空输出/「成功壳」，一律标 `failed` 而不是 `fetched`；辅助通道（日程/视频/纪要/邮件）失败只记 raw 的 errors，不单独判 failed（IM 是主料）。`--force` 重抓失败不会覆盖旧 raw（好件保留，本次存 `*.failed.json`）。
 - 生成完一天就跑 `python scripts/mark_state.py <date> --status generated`——summary/open_loops 缺省自动从 `outbox/diary_<date>.md` 的 frontmatter 读，同时更新状态机和工作机临时索引；生成失败用 `--status gen_failed`。**mark_state 只许主流程串行调用**（状态文件无锁，并发写会丢更新）；生成子代理只写自己的 outbox 文件，不自己推状态。标 `generated` 前脚本会验产物：文件在、frontmatter 可解析、date 与命令一致、summary_1line 非空，不满足直接非零退出（`--force` 才放行）；failed 日不许直接标 generated（同拦）。
 
 ## 子代理粒度与提示词
@@ -66,7 +73,7 @@
   - 正文 600–900 字（材料确实稀少的日子宁可写短并在概览注明，禁编造凑字——见 template「内容红线」）；真名直书，不脱敏不匿名；
   - 反思≥1、建议≥1：现象→根因→可验证动作，禁 template 里的空话黑名单；无真问题写「今日无显著阻塞」；
   - frontmatter 必填七字段：schema_version: 1 / date: {date} / source: feishu / generated_at: <ISO 时刻> / content_hash: auto / status: normal（无材料日 empty）/ summary_1line: <一句话，空日固定「今日无事」>；可选 open_loops、people——**必须单行**，多项用「; 」分隔，禁止写成多行列表。当天无任何材料则 status: empty + 正文「今日无事」。
-  - open_loops 承接/关闭：按 template「open_loops 写法」办——每条带活跃日期戳 `（MM-DD）`，推进才更新戳；只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；`目标日 − 日期戳 > 7 天` 过期关闭（正文一句交代）；空日有未闭合 loop 连日期戳原样抄进 open_loops。
+  - open_loops 承接/关闭：按 template「open_loops 写法」办——每条带活跃日期戳 `（MM-DD）`，推进才更新戳；只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；`目标日 − 日期戳 > 7 天` 过期关闭（正文一句交代）；空日有未闭合 loop 连日期戳原样抄进 open_loops（抄前先过期判定，过期的不抄）。
 完成后只报告一行：`{date} OK|EMPTY|FAIL <原因>`。
 ```
 

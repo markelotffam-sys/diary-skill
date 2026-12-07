@@ -143,7 +143,7 @@ def main():
     print("草稿已写入：", dest)
     print("条目 %d / 空 %d / 缺 %d" % (len(days) - len(missing), len(empties), len(missing)))
     if missing:
-        print("缺失日期：", ", ".join(d.isoformat() for d in missing))
+        print("缺失日期：", ", ".join(d.isoformat() for d in sorted(missing)))
 
 
 if __name__ == "__main__":
