@@ -6,12 +6,12 @@
 
 | 通道 | 命令 | 时间语义 | 备注 |
 |---|---|---|---|
-| 活跃会话发现 | `lark-cli im +messages-search --query "" --exclude-sender-type bot --start "D T00:00:00+08:00" --end "D T23:59:59+08:00" --page-all --no-reactions --format json` | 含头含尾 | 空 query 靠时间过滤；结果里抽 `chat_id`/`chat_name`。自动翻页上限 40 页（约 2000 条），大群单日可能截断 |
-| 会话全文 | `lark-cli im +chat-messages-list --chat-id oc_xxx --start "D T00:00:00+08:00" --end "D+1 T00:00:00+08:00" --order asc --page-all --page-limit 40 --no-reactions --format json` | 半开区间 [start, end) | 单聊可用 `--user-id ou_xxx`（需 `--as user`）；page-size 50 |
+| 活跃会话发现 | `lark-cli im +messages-search --query "" --exclude-sender-type bot --start "2026-07-08T00:00:00+08:00" --end "2026-07-08T23:59:59+08:00" --page-all --no-reactions --format json` | 含头含尾 | 空 query 靠时间过滤；结果里抽 `chat_id`/`chat_name`。自动翻页上限 40 页（约 2000 条），大群单日可能截断 |
+| 会话全文 | `lark-cli im +chat-messages-list --chat-id oc_xxx --start "2026-07-08T00:00:00+08:00" --end "2026-07-09T00:00:00+08:00" --order asc --page-all --page-limit 40 --no-reactions --format json` | 半开区间 [start, end) | 单聊可用 `--user-id ou_xxx`（需 `--as user`）；page-size 50 |
 | 日程 | `lark-cli calendar +agenda --start D --end D` | `--end` 含当天 | |
 | 视频会议 | `lark-cli vc +search --start D --end D` | `--end` 含当天 23:59:59 | 跨度上限 1 个月，按天查无碍 |
 | 纪要/妙记 | `lark-cli minutes +search --start D --end D` | 同上 | lark-minutes 是空壳，实挂 lark-meeting |
-| 邮件 | `lark-cli mail +triage --filter '{"time_range":{"start_time":"D T00:00:00+08:00","end_time":"D T23:59:59+08:00"}}'` | 显式区间 | 摘要含 date/from/subject |
+| 邮件 | `lark-cli mail +triage --filter '{"time_range":{"start_time":"2026-07-08T00:00:00+08:00","end_time":"2026-07-08T23:59:59+08:00"}}'` | 显式区间 | 摘要含 date/from/subject |
 
 「当天相关文档」暂无按时间检索的实测命令，v1 不采；材料里出现的文档链接原样保留在消息文本中。
 

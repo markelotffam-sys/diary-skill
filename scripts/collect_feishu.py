@@ -3,8 +3,10 @@
 """工作机采集单日/多日飞书材料 → $DATA/cache/raw + digest。
 用法：
   python collect_feishu.py --date 2026-07-08
-  python collect_feishu.py --start 2026-07-08 --end 2026-07-14 [--resume] [--force] [--dry-run]
+  python collect_feishu.py --start 2026-07-08 --end 2026-07-14 [--resume] [--retry-failed] [--force] [--dry-run]
 命令地图、降噪与兜底见 references/collect-map.md。raw 是事实源，digest 只是摘要。
+状态语义：全部通道都失败 → status=failed（--resume 会重试，至多 3 次）；
+任一通道成功就算 fetched（真·空日也是 fetched）。
 """
 import argparse
 import json
@@ -17,6 +19,8 @@ import diary_lib as lib  # noqa: E402
 
 DIGEST_CHAR_LIMIT = 25000
 MSG_TEXT_LIMIT = 500
+RETRY_CAP = 3
+_CHATLIST_CACHE = None
 
 
 def day_window(cfg, d):
@@ -49,57 +53,122 @@ def extract_messages(data):
     return []
 
 
+def chat_pairs(obj):
+    """递归收集 (chat_id, name) 配对；同 id 后到的好名字可覆盖占位名。"""
+    names, order = {}, []
+
+    def rec(o):
+        if isinstance(o, dict):
+            cid = o.get("chat_id") or o.get("chatId")
+            if cid:
+                cid = str(cid)
+                name = ""
+                for k in ("chat_name", "name", "chatName", "title"):
+                    if o.get(k):
+                        name = str(o[k])
+                        break
+                if cid not in names:
+                    names[cid] = name
+                    order.append(cid)
+                elif name and (not names[cid] or names[cid] == cid):
+                    names[cid] = name
+            for v in o.values():
+                rec(v)
+        elif isinstance(o, list):
+            for it in o:
+                rec(it)
+
+    rec(obj)
+    return [{"chat_id": c, "chat_name": names[c] or c} for c in order]
+
+
 def discover_chats(cfg, d, dry=False):
+    """返回 (chats, method, err)。仅当 messages-search 报错才回退 chat-list。"""
     start, end, _ = day_window(cfg, d)
     rc, out, err = call(cfg, ["im", "+messages-search", "--query", "",
                               "--exclude-sender-type", "bot",
                               "--start", start, "--end", end,
                               "--page-all", "--no-reactions", "--format", "json"], dry)
-    obj = lib.parse_json_output(out) if rc == 0 else None
-    ids = lib.walk_collect(obj, "chat_id", []) if obj else []
-    names = lib.walk_collect(obj, "chat_name", []) if obj else []
-    chats = [{"chat_id": cid, "chat_name": names[i] if i < len(names) else cid}
-             for i, cid in enumerate(ids)]
-    method = "messages-search"
-    if not chats:
-        rc, out, err = call(cfg, ["im", "+chat-list", "--sort", "active_time",
-                                  "--types", "p2p,group", "--format", "json"], dry)
-        obj = lib.parse_json_output(out) if rc == 0 else None
-        ids = lib.walk_collect(obj, "chat_id", []) if obj else []
-        names = lib.walk_collect(obj, "name", []) if obj else []
-        limit = int(cfg.get("max_chats_scan", 60))
-        chats = [{"chat_id": cid, "chat_name": names[i] if i < len(names) else cid}
-                 for i, cid in enumerate(ids[:limit])]
-        method = "chat-list-fallback" if chats else "none"
-    return chats, method
+    if rc == 0:
+        obj = lib.parse_json_output(out)
+        chats = chat_pairs(obj) if obj else []
+        return chats, ("messages-search" if chats else "messages-search-empty"), ""
+
+    global _CHATLIST_CACHE
+    if _CHATLIST_CACHE is None:
+        rc2, out2, err2 = call(cfg, ["im", "+chat-list", "--sort", "active_time",
+                                     "--types", "p2p,group", "--format", "json"], dry)
+        if rc2 == 0:
+            limit = int(cfg.get("max_chats_scan", 60))
+            _CHATLIST_CACHE = chat_pairs(lib.parse_json_output(out2))[:limit]
+        else:
+            _CHATLIST_CACHE = []
+            return [], "none", (err or "")[-300:] + " | " + (err2 or "")[-300:]
+    return list(_CHATLIST_CACHE), "chat-list-fallback", (err or "")[-300:]
+
+
+def is_bot(m):
+    s = m.get("sender") or {}
+    if isinstance(s, dict):
+        t = str(s.get("type", "")).lower()
+        sid = str(s.get("id", "") or s.get("sender_id", ""))
+        return t == "bot" or sid.startswith("cli_")
+    return False
+
+
+def mentioned_ids(m):
+    out = []
+    for mu in (m.get("mentions") or []):
+        if isinstance(mu, dict):
+            for k in ("id", "open_id", "user_id", "union_id", "key"):
+                if mu.get(k):
+                    out.append(str(mu[k]))
+                    break
+    return out
 
 
 def collect_day(cfg, d, force=False, dry=False):
     ds = d.isoformat()
     raw_path = os.path.join(cfg["data_dir"], "cache", "raw", ds + ".json")
     if os.path.exists(raw_path) and not force:
-        print("%s 已有 raw，跳过（--force 重抓）" % ds)
-        return "skipped"
+        dayst = lib.load_state(cfg).get("days", {}).get(ds, {}) or {}
+        if dayst.get("status") in ("fetched", "generated"):
+            print("%s 已采集，跳过（--force 重抓）" % ds)
+            return "skipped"
 
     start, end_incl, end_next = day_window(cfg, d)
     raw = {"date": ds, "fetched_at": datetime.now().isoformat(timespec="seconds"),
            "channels": {}, "errors": []}
+    ok_ch = fail_ch = 0
+    ignored = [s.lower() for s in cfg.get("ignored_chats", []) if s]
 
-    chats, method = discover_chats(cfg, d, dry)
+    chats, method, disc_err = discover_chats(cfg, d, dry)
     raw["channels"]["discover"] = {"method": method, "chats": chats}
+    if disc_err:
+        raw["errors"].append({"channel": "discover", "err": disc_err})
     print("%s 发现 %d 个会话（%s）" % (ds, len(chats), method))
 
     raw["channels"]["chats"] = {}
     for ch in chats:
         cid = ch["chat_id"]
+        name = ch.get("chat_name") or cid
+        blob = (cid + " " + str(name)).lower()
+        if any(s in blob for s in ignored):
+            raw["channels"]["chats"][cid] = {"name": name, "skipped": "ignored"}
+            continue
         rc, out, err = call(cfg, ["im", "+chat-messages-list", "--chat-id", cid,
                                   "--start", start, "--end", end_next, "--order", "asc",
                                   "--page-all", "--page-limit", "40", "--no-reactions",
                                   "--format", "json"], dry)
         data = lib.parse_json_output(out) if rc == 0 else None
-        raw["channels"]["chats"][cid] = {"name": ch.get("chat_name"), "rc": rc,
-                                         "data": data, "stdout": out}
-        if rc != 0:
+        entry = {"name": name, "rc": rc, "data": data}
+        if data is None and out.strip():  # 解析失败才留原始输出备查
+            entry["stdout"] = out[-20000:]
+        raw["channels"]["chats"][cid] = entry
+        if rc == 0:
+            ok_ch += 1
+        else:
+            fail_ch += 1
             raw["errors"].append({"channel": "chat:" + cid, "err": err[-300:]})
 
     for name, args in (
@@ -112,12 +181,21 @@ def collect_day(cfg, d, force=False, dry=False):
     ):
         rc, out, err = call(cfg, args, dry)
         data = lib.parse_json_output(out) if rc == 0 else None
-        raw["channels"][name] = {"rc": rc, "data": data, "stdout": out}
-        if rc != 0:
+        entry = {"rc": rc, "data": data}
+        if data is None and out.strip():
+            entry["stdout"] = out[-20000:]
+        raw["channels"][name] = entry
+        if rc == 0:
+            ok_ch += 1
+        else:
+            fail_ch += 1
             raw["errors"].append({"channel": name, "err": err[-300:]})
 
     if dry:
         return "dry-run"
+
+    # 全通道失败 → failed（认证过期/断网/限速），别把故障日当空日
+    status = "failed" if (ok_ch + fail_ch) > 0 and ok_ch == 0 else "fetched"
 
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
     with open(raw_path, "w", encoding="utf-8") as f:
@@ -130,21 +208,17 @@ def collect_day(cfg, d, force=False, dry=False):
         f.write(digest)
 
     n_msg = sum(len(extract_messages(c.get("data")))
-                for c in raw["channels"]["chats"].values())
-    lib.set_day_state(cfg, ds, status="fetched", msgs=n_msg, chats=len(chats),
-                      errors=len(raw["errors"]))
-    print("%s 完成：%d 会话 / %d 消息 / 错误 %d → %s" % (ds, len(chats), n_msg,
-                                                    len(raw["errors"]), dg_path))
-    return "fetched"
-
-
-def is_bot(m):
-    s = m.get("sender") or {}
-    if isinstance(s, dict):
-        t = str(s.get("type", "")).lower()
-        sid = str(s.get("id", "") or s.get("sender_id", ""))
-        return t == "bot" or sid.startswith("cli_")
-    return False
+                for c in raw["channels"]["chats"].values() if "data" in c)
+    prev = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("retries", 0)
+    kw = {"status": status, "msgs": n_msg, "chats": len(chats),
+          "errors": len(raw["errors"])}
+    if status == "failed":
+        kw["retries"] = int(prev) + 1
+        kw["note"] = "全通道失败，疑认证/断网/限速；--retry-failed 重试"
+    lib.set_day_state(cfg, ds, **kw)
+    print("%s %s：%d 会话 / %d 消息 / 错误 %d → %s" % (
+        ds, status, len(chats), n_msg, len(raw["errors"]), dg_path))
+    return status
 
 
 def build_digest(cfg, ds, raw):
@@ -152,15 +226,17 @@ def build_digest(cfg, ds, raw):
     ignored = [s.lower() for s in cfg.get("ignored_chats", []) if s]
     lines = ["# %s 材料摘要（自动生成）" % ds,
              "", "> 字段抽取尽力而为；以 cache/raw/%s.json 为准。" % ds, ""]
-    stats_msgs = 0
-    stats_skip = 0
+    errs = raw.get("errors") or []
+    if errs:
+        lines.append("> ⚠️ %d 个通道失败（生成时注意材料不全）：" % len(errs))
+        for e in errs[:8]:
+            lines.append("> - %s：%s" % (e.get("channel"), e.get("err", "")[:120]))
+        lines.append("")
 
     for cid, ch in raw["channels"].get("chats", {}).items():
-        name = ch.get("name") or cid
-        blob = (cid + " " + str(name)).lower()
-        if any(s in blob for s in ignored):
-            stats_skip += 1
+        if ch.get("skipped") == "ignored":
             continue
+        name = ch.get("name") or cid
         msgs = extract_messages(ch.get("data"))
         kept, my_seen, senders = [], False, set()
         for m in msgs:
@@ -169,16 +245,15 @@ def build_digest(cfg, ds, raw):
             sid = lib.msg_sender_id(m)
             txt = lib.msg_text(m)[:MSG_TEXT_LIMIT]
             senders.add(sid)
-            if my_id and (sid == my_id or my_id in txt):
-                my_seen = True
+            if my_id:
+                if sid == my_id or my_id in mentioned_ids(m):
+                    my_seen = True
             kept.append((m, sid, txt))
         # 群聊降噪：我没发言也没被 @ → 整会话不进 digest
         if my_id and not my_seen and len(senders - {my_id}) >= 2 and len(kept) >= 4:
-            stats_skip += 1
             continue
         if not kept:
             continue
-        stats_msgs += len(kept)
         lines.append("## 会话：%s（%s）" % (name, cid))
         for m, sid, txt in kept:
             lines.append("### %s %s" % (lib.msg_time_str(m), lib.msg_sender_name(m)))
@@ -197,12 +272,10 @@ def build_digest(cfg, ds, raw):
         lines.append("```")
         lines.append("")
 
-    header = [lines[0], lines[1], lines[2]]
     body = "\n".join(lines)
     if len(body) > DIGEST_CHAR_LIMIT:
-        header.append("")
-        header.append("> ⚠️ digest 超 %d 字符：生成前按 collect-map 降噪规则再过滤一层。" % DIGEST_CHAR_LIMIT)
-        body = "\n".join(header + lines[3:])
+        lines.insert(4, "> ⚠️ digest 超 %d 字符：生成前按 collect-map 降噪规则再过滤一层。" % DIGEST_CHAR_LIMIT)
+        body = "\n".join(lines)
     return body if body.endswith("\n") else body + "\n"
 
 
@@ -212,7 +285,9 @@ def main():
     ap.add_argument("--date")
     ap.add_argument("--start")
     ap.add_argument("--end")
-    ap.add_argument("--resume", action="store_true", help="跳过已 fetched 的日期")
+    ap.add_argument("--resume", action="store_true", help="跳过已 fetched/generated 的日期")
+    ap.add_argument("--retry-failed", action="store_true",
+                    help="只重跑 failed 且重试未满 %d 次的日期" % RETRY_CAP)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -233,20 +308,35 @@ def main():
     ok = skip = fail = 0
     for d in days:
         ds = d.isoformat()
-        if args.resume and not args.force:
-            status = (st.get("days", {}).get(ds, {}) or {}).get("status")
-            if status in ("fetched", "generated"):
+        dayst = st.get("days", {}).get(ds, {}) or {}
+        if args.retry_failed:
+            if dayst.get("status") != "failed":
+                skip += 1
+                continue
+            if int(dayst.get("retries", 0)) >= RETRY_CAP:
+                print("%s 已重试 %d 次仍失败，跳过（看 note 人工处理）" % (ds, RETRY_CAP))
+                skip += 1
+                continue
+        elif args.resume and not args.force:
+            if dayst.get("status") in ("fetched", "generated"):
                 skip += 1
                 continue
         try:
-            r = collect_day(cfg, d, force=args.force, dry=args.dry_run)
-            if r == "fetched":
-                ok += 1
+            r = collect_day(cfg, d,
+                            force=args.force or args.retry_failed,
+                            dry=args.dry_run)
+            if r in ("fetched", "failed"):
+                if r == "failed":
+                    fail += 1
+                else:
+                    ok += 1
             elif r == "skipped":
                 skip += 1
         except Exception as e:  # noqa: BLE001
             fail += 1
-            lib.set_day_state(cfg, ds, status="failed", note=str(e)[:200])
+            prev = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("retries", 0)
+            lib.set_day_state(cfg, ds, status="failed",
+                              retries=int(prev) + 1, note=str(e)[:200])
             print("%s 失败：%s" % (ds, e))
     print("—— 采集结束：成功 %d / 跳过 %d / 失败 %d" % (ok, skip, fail))
 

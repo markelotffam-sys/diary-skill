@@ -9,6 +9,7 @@
 import argparse
 import glob
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timedelta
@@ -18,7 +19,7 @@ import diary_lib as lib  # noqa: E402
 
 
 def week_dates(week_str):
-    y, w = week_str.split("-W")
+    y, w = week_str.upper().split("-W")
     d0 = datetime.fromisocalendar(int(y), int(w), 1).date()
     return [d0 + timedelta(days=i) for i in range(7)]
 
@@ -35,19 +36,17 @@ def month_dates(ym):
 
 
 def collect(data_dir, days):
+    """每天一条或多条（同日多 source 各出一行）。"""
     rows = []
     for d in days:
         ds = d.isoformat()
-        found = None
-        for p in sorted(glob.glob(os.path.join(data_dir, "entries", "*", ds + ".md"))):
-            found = p
-            break
+        found = sorted(glob.glob(os.path.join(data_dir, "entries", "*", ds + ".md")))
         if not found:
             rows.append((d, None, None))
             continue
-        with open(found, "r", encoding="utf-8") as f:
-            meta, body = lib.parse_frontmatter(f.read())
-        rows.append((d, meta, body))
+        for p in found:
+            meta, body = lib.parse_frontmatter(lib.read_text(p))
+            rows.append((d, meta, body))
     return rows
 
 
@@ -85,7 +84,7 @@ def main():
         if not meta:
             lines.append("- %s %s 〔无条目〕" % (d.isoformat(), lib.weekday_zh(d)))
             continue
-        for p in [x.strip() for x in (meta.get("people") or "").split(";") if x.strip()]:
+        for p in [x.strip() for x in re.split(r"[;；]", meta.get("people") or "") if x.strip()]:
             people[p] += 1
         if meta.get("open_loops"):
             loops.append((d.isoformat(), meta["open_loops"]))

@@ -33,13 +33,14 @@
 ## work 机配置清单（明天到办公电脑照这个跑）
 
 1. `git clone <repo> ~/.claude/skills/diary`（或下载 zip 解压到该目录）。
-2. 复制 `config.example.json` → `config.json`：`role=work`、`data_dir` 指到本机目录、`my_id` 查好填入、`ignored_chats` 把不想进日记的群写上。
+2. 复制 `config.example.json` → `config.json`：`role=work`、**`data_dir` 必须改成真实目录（示例里的 `C:/Users/YOU/.diary` 不能留）**、`my_id` 查好填入（留占位符则群聊降噪自动关闭）、`ignored_chats` 把不想进日记的群写上。
 3. **跑通检查**：在 Claude Code 里 `/diary today`，看：
    - `cache/raw/<今天>.json` 是否有消息、日程、纪要；
+   - raw 里的 `errors` 是否为空（`mail`/`minutes`/`vc` 若提示无权限/缺 scope，记下来，不影响 im 采集）；
    - `outbox/diary_<今天>.md` 字数与反思质量。
 4. **试点补记**：`/diary backfill --from 2026-07-08 --pilot`，按 backfill.md 的门禁三条核对（尤其最早 3 天的消息留存！）。
-5. **全量补记**：`/diary backfill --from 2026-07-08 --resume`，挂后台跑完。
-6. 带走 `outbox/` 全部文件（外加 `index.md` 不用带——那是个人机的）。
+5. **全量补记**：`/diary backfill --from 2026-07-08 --resume`，挂后台跑完；失败日用 `--retry-failed` 补。
+6. 带走 `outbox/` 全部文件；`cache/` 不带（含工作机临时索引 `cache/index.md`，补记完随 cache 清掉）。
 
 > 试点第 3 天消息若为空：说明历史消息有保留期/权限限制，把 `--from` 后移到实际可查的第一天，并如实告诉用户缺口。
 
@@ -58,6 +59,6 @@
 ## 常见问题
 
 - **lark-cli 报 99991400 / rate_limit**：等 hint 秒数重试；采集已串行，正常不会常态触发。
-- **`python` 不是命令**：Windows 用 `py -3`；或把 config 里不用它（脚本也可 `py -3 scripts/xxx.py` 直接跑）。
+- **`python` 不是命令**：Windows 用 `py -3 scripts/xxx.py` 直接跑（config 里不需要配 python 路径）。
 - **git clone 不了（网络/登录）**：下载 zip 照放目录也行，skill 不依赖 git 运行。
 - **身份不对**：`lark-cli auth login` 重新登录对应账号；work/personal 两台机器各登各的，别混。

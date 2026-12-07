@@ -40,6 +40,10 @@ def load_config():
     if "data_dir" not in cfg:
         sys.exit("config.json 缺 data_dir")
     cfg["data_dir"] = os.path.expandvars(os.path.expanduser(cfg["data_dir"]))
+    if str(cfg.get("my_id", "")).lower() in ("", "ou_replace_me"):
+        if cfg.get("my_id"):
+            print("警告：my_id 还是占位符，群聊降噪（不在场过滤/@判定）已关闭。")
+        cfg["my_id"] = ""
     return cfg
 
 
@@ -60,8 +64,15 @@ def ensure_data_dirs(cfg):
 
 # ---------- frontmatter / hash ----------
 
+def read_text(path):
+    """utf-8-sig 读入：兼容带 BOM 的文件。"""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return f.read()
+
+
 def parse_frontmatter(text):
-    """返回 (meta dict|None, body str)。"""
+    """返回 (meta dict|None, body str)。容忍 BOM；值两端成对引号剥掉。"""
+    text = (text or "").lstrip("﻿")
     if not text.startswith("---"):
         return None, text
     m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
@@ -75,7 +86,10 @@ def parse_frontmatter(text):
         if ":" not in line:
             return None, text
         k, v = line.split(":", 1)
-        meta[k.strip()] = v.strip()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        meta[k.strip()] = v
     return meta, text[m.end():].lstrip("\r\n")
 
 
@@ -128,12 +142,12 @@ def resolve_lark(cfg):
 
 
 def run_lark(cfg, args, timeout=180, retries=3, cwd=None):
-    """跑 lark-cli：限速、退避重试。返回 (rc, stdout, stderr)。"""
+    """跑 lark-cli：限速/瞬断退避重试（至多 retries 次尝试）。返回 (rc, stdout, stderr)。"""
     delay = float(cfg.get("api_delay_sec", 0.6))
     cmd = [resolve_lark(cfg)] + [str(a) for a in args]
     if cfg.get("lark_as_user") and "--as" not in cmd:
         cmd += ["--as", "user"]
-    last = ("1", "", "not run")
+    last = (1, "", "not run")
     for i in range(retries):
         if i:
             time.sleep(2 ** i * 2)
@@ -146,8 +160,14 @@ def run_lark(cfg, args, timeout=180, retries=3, cwd=None):
             last = (p.returncode, p.stdout or "", p.stderr or "")
         except Exception as e:  # noqa: BLE001
             last = (1, "", str(e))
-        out = last[1] + last[2]
-        if last[0] == 0 and "99991400" not in out and "rate_limit" not in out.lower():
+        if last[0] == 0:
+            return last
+        # 只在失败时判瞬态（限速/超时/断网）；聊天正文提到 rate_limit 不会误触发
+        combined = (last[1] + last[2]).lower()
+        transient = any(t in combined for t in (
+            "99991400", "rate_limit", "rate limit", "frequency",
+            "timed out", "timeout", "connection"))
+        if not transient:
             return last
     return last
 
@@ -189,8 +209,10 @@ def load_state(cfg):
 def save_state(cfg, st):
     p = state_path(cfg)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f:
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
 
 
 def set_day_state(cfg, date_str, **kw):
@@ -203,17 +225,18 @@ def set_day_state(cfg, date_str, **kw):
 
 # ---------- index ----------
 
-def update_index(data_dir, date_str, source, summary, loops=""):
-    idx = os.path.join(data_dir, "index.md")
+def update_index(data_dir, date_str, source, summary, loops="", index_dir=""):
+    """幂等键 (source, date)：同日多来源各占一行。index_dir 给工作机用 cache/。"""
+    idx = os.path.join(data_dir, index_dir, "index.md") if index_dir else os.path.join(data_dir, "index.md")
+    os.makedirs(os.path.dirname(idx), exist_ok=True)
     line = "- %s [%s] %s" % (date_str, source, summary or "")
     if loops:
         line += " | loops: %s" % loops
     lines = []
     if os.path.exists(idx):
-        with open(idx, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
+        lines = read_text(idx).splitlines()
     out, replaced = [], False
-    pat = re.compile(r"^- %s \[" % re.escape(date_str))
+    pat = re.compile(r"^- %s \[%s\] " % (re.escape(date_str), re.escape(source)))
     for ln in lines:
         if pat.match(ln):
             out.append(line)
@@ -236,9 +259,12 @@ def msg_time_str(m):
         if v is None:
             continue
         s = str(v)
-        if s.isdigit() and len(s) >= 12:
-            ts = int(s) / (1000 if len(s) >= 13 else 1)
-            return datetime.fromtimestamp(ts).strftime("%H:%M")
+        if s.isdigit() and len(s) >= 10:
+            try:
+                ts = int(s) / (1000 if len(s) >= 13 else 1)
+                return datetime.fromtimestamp(ts).strftime("%H:%M")
+            except (OSError, ValueError, OverflowError):
+                return s
         if "T" in s:
             return s[11:16]
         return s[:16]
@@ -280,9 +306,16 @@ def msg_text(m):
     if s.startswith("{"):
         obj = parse_json_output(s)
         if isinstance(obj, dict):
-            for k in ("text", "content", "title"):
-                if obj.get(k):
-                    return str(obj[k])
+            for k in ("text", "title"):
+                if isinstance(obj.get(k), str):
+                    return obj[k]
+            # post 富文本：content 嵌套列表，收集 text 节点
+            if "content" in obj:
+                if isinstance(obj["content"], str):
+                    return obj["content"]
+                parts = walk_collect(obj["content"], "text", [])
+                if parts:
+                    return " ".join(parts)
     return s
 
 

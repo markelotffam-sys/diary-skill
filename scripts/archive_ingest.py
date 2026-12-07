@@ -8,6 +8,7 @@
 import argparse
 import glob
 import os
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -17,9 +18,7 @@ import diary_lib as lib  # noqa: E402
 
 
 def ingest_file(cfg, path, force=False, dry_run=False):
-    date_str = os.path.basename(path)
-    with open(path, "r", encoding="utf-8") as f:
-        text = f.read()
+    text = lib.read_text(path)
     meta, body = lib.parse_frontmatter(text)
     if meta is None:
         return "REJECT", "frontmatter 无法解析（检查文首 --- 成对）"
@@ -30,6 +29,10 @@ def ingest_file(cfg, path, force=False, dry_run=False):
         return "REJECT", "缺必填字段: " + ",".join(missing)
     date_str = meta["date"]
     source = meta["source"]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+        return "REJECT", "date 非法（应 YYYY-MM-DD，现 %r）" % date_str
+    if not re.match(r"^[A-Za-z0-9_\-]+$", source):
+        return "REJECT", "source 含非法字符（只许字母数字_-，现 %r）" % source
     h = lib.body_hash(body)
     meta["content_hash"] = h
     dest_dir = os.path.join(cfg["data_dir"], "entries", source)
@@ -47,8 +50,8 @@ def ingest_file(cfg, path, force=False, dry_run=False):
             return "BACKUP", "将覆盖 %s（旧哈希 %s → 新 %s）" % (dest, old_h[:8], h[:8])
         bak_dir = os.path.join(cfg["data_dir"], "entries", ".bak")
         os.makedirs(bak_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d%H%M%S")
-        bak = os.path.join(bak_dir, "%s.%s.md" % (date_str, ts))
+        ts = datetime.now().strftime("%Y%m%d%H%M%S%f")
+        bak = os.path.join(bak_dir, "%s.%s.%s.md" % (date_str, source, ts))
         shutil.move(dest, bak)
         action = "REPLACED"
         note = "旧件已备份 %s" % bak
@@ -69,8 +72,8 @@ def ingest_file(cfg, path, force=False, dry_run=False):
 def main():
     lib.fix_stdio()
     ap = argparse.ArgumentParser()
-    ap.add_argument("path")
-    ap.add_argument("--force", action="store_true", help="内容不同也强制重录（仍留 .bak）")
+    ap.add_argument("path", help="文件/目录；相对路径找不到时自动从 $DATA 下找")
+    ap.add_argument("--force", action="store_true", help="内容相同也强制重录（仍留 .bak）")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -80,6 +83,10 @@ def main():
     lib.ensure_data_dirs(cfg)
 
     path = os.path.abspath(args.path)
+    if not os.path.exists(path):
+        alt = os.path.join(cfg["data_dir"], args.path)
+        if os.path.exists(alt):
+            path = os.path.abspath(alt)
     if os.path.isdir(path):
         files = sorted(glob.glob(os.path.join(path, "**", "*.md"), recursive=True))
         files = [f for f in files if os.sep + ".bak" + os.sep not in f]
@@ -95,7 +102,7 @@ def main():
     for f in files:
         status, note = ingest_file(cfg, f, force=args.force, dry_run=args.dry_run)
         print("%-9s %-28s %s" % (status, os.path.basename(f), note))
-        if status in ("NEW", "REPLACED", "SKIP"):
+        if status in ("NEW", "REPLACED", "SKIP", "BACKUP"):
             ok += 1
     print("—— 共 %d 个文件，入库/已录 %d 个" % (len(files), ok))
 

@@ -38,11 +38,19 @@
 
 ```markdown
 ---
-...status: empty...
+schema_version: 1
+date: 2026-07-12
+source: feishu
+generated_at: 2026-07-12T21:00:00
+content_hash: auto
+status: empty
+summary_1line: 今日无事
 ---
 
 今日无事。
 ```
+
+（`summary_1line` 必填，空日固定填「今日无事」。）
 
 ## 周记（reviews/YYYY-Www.md，约 500–800 字）
 

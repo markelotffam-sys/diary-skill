@@ -27,7 +27,7 @@ metadata:
 
 ## 1. 生成规则（work 模式一切生成任务通用）——先读 [`references/template.md`](references/template.md)
 
-1. **无状态**：只许依赖 ①当天材料（`cache/raw/<date>.json` 或 `cache/digest/<date>.md`）②template 与 config 上限 ③可选 `index.md` 近 3 天 `open_loops` 行（合计 ≤150 字）。**禁止读旧日记正文，禁止读任何人物小传**。
+1. **无状态**：只许依赖 ①当天材料（`cache/raw/<date>.json` 或 `cache/digest/<date>.md`）②template 与 config 上限 ③可选 `cache/index.md`（工作机临时索引，`mark_state.py --summary/--loops` 维护）近 3 天 `open_loops` 行（合计 ≤150 字）。**禁止读旧日记正文，禁止读任何人物小传**。
 2. 正文 600–900 字（config `min/max_body_chars`）；真名直书；不脱敏、不匿名。
 3. 反思 ≥1、建议 ≥1：`现象 → 根因 → 可验证动作`，绑定当天真实事件；空话黑名单见 template；无真问题写「今日无显著阻塞」。
 4. frontmatter 必填字段见 [`references/archive-rules.md`](references/archive-rules.md)；无痕迹日 `status: empty` + 正文「今日无事」。
@@ -43,9 +43,9 @@ python scripts/collect_feishu.py --date <今天>
 
 ### `/diary backfill --from 2026-07-08 [--to <今天>] [--pilot]`
 **先完整读 [`references/backfill.md`](references/backfill.md)** 再动手。要点：
-- 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；
+- 两阶段：先 `collect_feishu.py --start --end`（顺序、限速、续跑），再逐日派子代理生成（并发 ≤3）；每生成完一天跑 `python scripts/mark_state.py <date> --status generated --summary "…"` 推状态；
 - `--pilot` = 只跑最早 3 天 + 最近 7 天，**全量前强烈建议先跑**（验证 150 天前消息是否还在、单日材料量、生成质量）；
-- 状态机 `$DATA/cache/backfill_state.json`，支持中断续跑；
+- 状态机 `$DATA/cache/backfill_state.json`，支持中断续跑；失败日 `--retry-failed` 重跑（上限 3 次）；
 - 长任务用后台方式跑，定期报进度；完成后汇总成功/失败清单。
 
 ### `/diary collect <date>` / `/diary gen <date>`
@@ -68,7 +68,7 @@ python scripts/rollup.py --month 2026-07
 ### `/diary sync [--month 2026-07]`
 ```
 python scripts/sync_feishu.py --month 2026-07 --dry-run   # 先看计划
-python scripts/sync_feishu.py --month 2026-07             # 实跑
+python scripts/sync_feishu.py --month 2026-07             # 实跑（--month 缺省当月）
 ```
 在线版结构：文档标题「日记 YYYY-MM」，内部一级分节 = 周、二级条目 = 日。**只在个人机写个人飞书**。首次 sync 建文档（默认进「我的文档库」），token 记入 `sync_state.json`；后续整月镜像幂等重渲染。建文档失败 → 按脚本输出的手动兜底指引走（渲染稿留在 `$DATA/reviews/_sync/`，手动导入即可），本地主库不受影响。
 

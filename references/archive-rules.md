@@ -20,13 +20,13 @@
 - body 哈希 = sha256(统一 `\n`、去首尾空白后的正文)
 - 目标已存在：同哈希 → 跳过（提示已录入）；不同哈希 → 旧文件移入 `entries/.bak/<date>.<ts>.md` 再写新文件，**严禁静默覆盖人工修订**（`.bak` 可回滚）
 - 缺必填字段 → 拒入库，报错并列出缺什么
-- `index.md` 日期行格式：`- <date> [<source>] <summary_1line> | loops: <open_loops>`，全表按日期排序，同日期行替换
+- `index.md` 日期行格式：`- <date> [<source>] <summary_1line> | loops: <open_loops>`，全表按日期排序，同 `(source, date)` 行替换
 
 ## 目录布局（个人机主库 = 唯一事实源）
 
 ```
 $DATA/
-  config.json           # 或 skill 目录下；含 data_dir 指向
+  config.json           # 在 skill 目录下（DIARY_CONFIG 环境变量可覆盖）
   entries/feishu/2026-07-08.md
   entries/.bak/
   reviews/2026-W28.md

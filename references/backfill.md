@@ -10,7 +10,7 @@
   │   → backfill_state.json: day.status = fetched | failed
   └─ 阶段二 生成（子代理，并发 ≤3）
       逐日派子代理读 digest/raw → 写 $DATA/outbox/diary_<date>.md
-      → day.status = generated | failed
+      → mark_state.py <date> --status generated|failed 推进状态
 ```
 
 **两阶段解耦的理由**：API 只打一遍，生成重跑不碰接口；采集失败日可单独重试。
@@ -36,8 +36,9 @@
 ```
 
 - `status`：`pending` → `fetched` → `generated`；任一步失败记 `failed` + `retries++`。
-- `--resume`：跳过 `generated`；`failed` 的重试上限 3 次。
-- `--retry-failed`：只重跑 `failed`。
+- `--resume`：跳过 `fetched`/`generated`；`failed` 会自动重试，上限 3 次。
+- `--retry-failed`：只重跑 `failed`（且重试未满 3 次）。
+- 生成完一天就跑 `python scripts/mark_state.py <date> --status generated --summary "一句话" --loops "未收尾"`——同时更新状态机和工作机临时索引。
 
 ## 子代理粒度与提示词
 
@@ -49,7 +50,7 @@
 读（只读这些）：
   1. {skill}/references/template.md（模板与规则，全文照办）
   2. {data}/cache/digest/{date}.md（太乱就改读 cache/raw/{date}.json）
-  3. {data}/index.md 里近 3 天的 open_loops 行（若有，合计 ≤150 字）
+  3. {data}/cache/index.md 里近 3 天的 open_loops 行（若有，合计 ≤150 字）
 写（只写这一个文件）：
   {data}/outbox/diary_{date}.md
 硬约束：
@@ -68,7 +69,7 @@
 ## 人物与连续性
 
 - 人物只写「今日人物」一行/人，不建小传（v1 定）。
-- 连续性靠 `index.md` 的 `open_loops` 行传递，生成完由主流程顺手追加当日行。
+- 连续性靠工作机临时索引 `cache/index.md` 的 `open_loops` 行传递，生成完由主流程 `mark_state.py` 追加当日行（不带回个人机，补记完随 cache 清掉）。
 
 ## 合规
 
