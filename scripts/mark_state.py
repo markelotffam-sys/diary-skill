@@ -51,15 +51,22 @@ def main():
                          % outp)
             print("警告：产物不存在仍标 generated（--force）")
         else:
-            meta, _ = lib.parse_frontmatter(lib.read_text(outp))
+            meta, body = lib.parse_frontmatter(lib.read_text(outp))
             meta = meta or {}
             if not meta and not args.force:
                 sys.exit("拒绝：产物 frontmatter 解析失败 %s（先修产物；确要推进加 --force）" % outp)
-            if meta.get("date") and meta.get("date") != args.date and not args.force:
-                sys.exit("拒绝：产物 frontmatter date=%s 与 %s 不一致（子代理写错日期？先修再标）"
+            # 必填字段逐个查（缺 date 等不许短路放行，content_hash 可 auto）
+            missing = [k for k in ("schema_version", "date", "source", "generated_at",
+                                   "status", "summary_1line")
+                       if not str(meta.get(k, "") or "").strip()]
+            if missing and not args.force:
+                sys.exit("拒绝：产物 frontmatter 缺字段 %s（%s）——补齐再标；确要推进加 --force"
+                         % (",".join(missing), outp))
+            if meta.get("date") != args.date and not args.force:
+                sys.exit("拒绝：产物 frontmatter date=%r 与 %s 不一致（子代理写错日期？先修再标）"
                          % (meta.get("date"), args.date))
-            if not str(meta.get("summary_1line", "") or "").strip() and not args.force:
-                sys.exit("拒绝：产物 frontmatter 缺 summary_1line %s（补齐再标；确要推进加 --force）" % outp)
+            if not (body or "").strip() and not args.force:
+                sys.exit("拒绝：产物正文为空 %s（半成品？先补正文再标；确要推进加 --force）" % outp)
 
     kw = {"status": args.status}
     if args.note:

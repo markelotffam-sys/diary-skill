@@ -3,7 +3,7 @@
 """个人机：渲染月文档并幂等写入个人飞书（只在个人机跑）。
 用法：
   python sync_feishu.py [--month 2026-01] [--dry-run] [--doc TOKEN]
-结构：文档标题「日记 YYYY-MM」，一级分节 = 周、二级条目 = 日；月记置文档开头。
+结构：文档标题「日记 YYYY-MM」，开头可有 `# 月记`，`##` 分周、`###` 到日。
 嵌入正文的标题整体降 2 级，避免和周/日标题抢大纲层级。
 建文档失败时走手动兜底（渲染稿留在 reviews/_sync/），本地主库不受影响。
 """
@@ -174,7 +174,8 @@ def main():
     if not doc_id:
         # 首次建档：--content 直接带内容，成功立刻落盘 doc_id，不再重复 +update
         cmd = ["docs", "+create", "--doc-format", "markdown",
-               "--content", "@./" + fname, "--title", "日记 " + args.month]
+               "--content", "@./" + fname, "--title", "日记 " + args.month,
+               "--format", "json"]
         if parent == "my_library":
             cmd += ["--parent-position", "my_library"]
         elif parent:
@@ -182,12 +183,17 @@ def main():
         rc, out, err = lib.run_lark(cfg, cmd, cwd=sync_dir, retries=1, timeout=300)
         obj = lib.parse_json_output(out) if rc == 0 else None
         new_id = None
+        result = ""
         if isinstance(obj, dict) and not lib.payload_bad(obj):
             data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
             doc = data.get("document") if isinstance(data.get("document"), dict) else {}
             new_id = (doc.get("document_id") or doc.get("docx_token") or doc.get("doc_id")
+                      or doc.get("token")
                       or data.get("document_id") or data.get("doc_token") or data.get("doc_id")
-                      or obj.get("document_id") or obj.get("doc_token") or obj.get("doc_id"))
+                      or data.get("docx_token") or data.get("token")
+                      or obj.get("document_id") or obj.get("doc_token") or obj.get("doc_id")
+                      or obj.get("docx_token") or obj.get("token"))
+            result = str(data.get("result") or obj.get("result") or "")
         if not new_id:
             # 建文档可能已成功只是解析不出 token：把 stdout 留档，人工捞 token 后 --doc 续跑，
             # 别直接重跑（会重复建「日记 YYYY-MM」）
@@ -200,30 +206,46 @@ def main():
             print("stdout: " + out[-400:])
             print("stderr: " + err[-400:])
             sys.exit(1)
-        st[args.month] = {"doc_id": new_id, "body_hash": h,
+        # partial_success 首版不完整：body_hash 记空，下次 sync 整月重写，别让哈希骗过自检
+        st[args.month] = {"doc_id": new_id,
+                          "body_hash": "" if result == "partial_success" else h,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
-                          "result": "created"}
+                          "result": result or "created"}
         save_sync_state(cfg, st)
+        if result == "partial_success":
+            print("已创建文档但首版不完整（partial_success）：%s；下次 sync 会整月重写补齐" % new_id)
+            sys.exit(1)
         print("已创建文档并同步首版：%s" % new_id)
         return
 
     cmd = ["docs", "+update", "--doc", doc_id, "--command", "block_replace",
            "--start-block-id", "0", "--end-block-id", "-1",
-           "--doc-format", "markdown", "--content", "@./" + fname]
+           "--doc-format", "markdown", "--content", "@./" + fname,
+           "--format", "json"]
     rc, out, err = lib.run_lark(cfg, cmd, cwd=sync_dir, retries=2, timeout=300)
     obj = lib.parse_json_output(out) if rc == 0 else None
     result = ""
     if isinstance(obj, dict) and not lib.payload_bad(obj):
         data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
-        result = str(data.get("result", "") or "")
-    if rc == 0 and result in ("success", "partial_success"):
-        # partial_success 内容不完整：不写新 hash，下次 sync 会再渲染整月重试
-        rec_hash = h if result == "success" else rec.get("body_hash", "")
-        st[args.month] = {"doc_id": doc_id, "body_hash": rec_hash,
+        result = str(data.get("result") or obj.get("result") or "")  # result 兜顶层
+    if rc == 0 and result == "success":
+        st[args.month] = {"doc_id": doc_id, "body_hash": h,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result}
         save_sync_state(cfg, st)
         print("同步成功（%s）：%s" % (result, doc_id))
+    elif rc == 0 and result == "partial_success":
+        # 内容不完整：body_hash 清空（不是保留旧值——否则本地回退时会误判「已是最新」），
+        # 下次 sync 必重写；退 1 让外层感知残缺
+        st[args.month] = {"doc_id": doc_id, "body_hash": "",
+                          "synced_at": datetime.now().isoformat(timespec="seconds"),
+                          "result": result}
+        save_sync_state(cfg, st)
+        log = os.path.join(sync_dir, args.month + ".update.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("rc=0 result=partial_success\n\n[stdout]\n%s\n\n[stderr]\n%s\n" % (out, err))
+        print("部分成功（partial_success）：%s 内容不完整，下次 sync 整月重写；日志 %s" % (doc_id, log))
+        sys.exit(1)
     else:
         log = os.path.join(sync_dir, args.month + ".update.log")
         with open(log, "w", encoding="utf-8") as f:

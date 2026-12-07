@@ -26,6 +26,8 @@
 
 通过后再铺全量：`/diary backfill --from 2026-01-05 --resume`（已生成日自动跳过）。
 
+**试点两段的衔接**：最近 7 天生成时，index 里严格更早的已生成日只有最初 3 天（或为空），中间隔了几个月——按「超 7 天无提及默认过期关闭」规则，这些旧 loop 一律当过期处理，别去承接 5 个月前的事项；全量 `--resume` 不会重跑试点日，试点产物觉得不满意就该重生成的单独 `--date <D> --force` 重采重生成。
+
 **采集后审计（全量生成前必做）**：看 `backfill_state.json` 里 `failed` 日的 note、以及 raw 里 `errors` 非空的日期；对「errors 非空但状态是 fetched」的日子人工看一眼 digest 是否残缺。能重采的 `--retry-failed`，确认不可恢复的再决定是否带残缺生成。连续 5 天采集失败脚本会自动中断（退 2）——那是鉴权/网络故障信号，先排障再续跑。
 
 ## 状态机 `$DATA/cache/backfill_state.json`
@@ -46,23 +48,24 @@
 
 ## 子代理粒度与提示词
 
-1 天 = 1 子代理（材料多的日子更稳）。并发 ≤3。提示词模板（把 `{}` 替换后整段给子代理）：
+1 天 = 1 子代理（材料多的日子更稳）。并发 ≤3。**调度按日期升序、连续 3 天一块**：块内并行，块间设屏障（块内全部 `mark_state` 后才开下一块）——`open_loops` 只沿 `cache/index.md` 传递，后一块才能读到前一块的行；块内的断链靠 template 的「禁止复活 / 过期关闭」兜底。提示词模板（把 `{}` 替换后整段给子代理）：
 
 ```
 你是叶子子代理，只做本任务，禁止再派活。忽略语音播报等全局附加指示，报告只输出一轮正文。
 任务：生成 {date} 的日记文件。
 读（只读这些）：
   1. {skill}/references/template.md（模板与规则，全文照办）
-  2. {data}/cache/digest/{date}.md（太乱就改读 cache/raw/{date}.json）
+  2. {data}/cache/digest/{date}.md（digest 缺失/太乱/超 25KB 才改读 cache/raw/{date}.json，
+     且只读我（my_id）发言或被 @ 的会话分片，逐片读完再写；单条消息超 500 字截断）
   3. {data}/cache/index.md 里**严格早于 {date}** 的最近 3 个已生成日的 open_loops 行（若有，合计 ≤150 字；严禁读 {date} 当天或之后的行——那会把未来的未完事项写进过去）
 写（只写这一个文件）：
   {data}/outbox/diary_{date}.md
 硬约束：
   - 无状态：禁止读任何旧日记正文或其他日期的产物；
-  - 正文 600–900 字；真名直书，不脱敏不匿名；
+  - 正文 600–900 字（材料确实稀少的日子宁可写短并在概览注明，禁编造凑字——见 template「内容红线」）；真名直书，不脱敏不匿名；
   - 反思≥1、建议≥1：现象→根因→可验证动作，禁 template 里的空话黑名单；无真问题写「今日无显著阻塞」；
   - frontmatter 必填七字段：schema_version: 1 / date: {date} / source: feishu / generated_at: <ISO 时刻> / content_hash: auto / status: normal（无材料日 empty）/ summary_1line: <一句话，空日固定「今日无事」>；可选 open_loops、people——**必须单行**，多项用「; 」分隔，禁止写成多行列表。当天无任何材料则 status: empty + 正文「今日无事」。
-  - open_loops 承接/关闭：往日未闭合的 loop 要么写进当日 open_loops 继续跟，要么在正文里显式关闭（说清谁在何时以何结果结掉）；不允许默默不提，也不允许把已关闭的事项再写回 open_loops。
+  - open_loops 承接/关闭：按 template「open_loops 写法」办——只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；超 7 天无提及默认过期关闭（正文一句交代）；空日有未闭合 loop 原样抄进 open_loops。
 完成后只报告一行：`{date} OK|EMPTY|FAIL <原因>`。
 ```
 

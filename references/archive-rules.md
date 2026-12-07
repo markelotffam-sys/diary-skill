@@ -44,4 +44,4 @@ $DATA/                  # config.json 不在这里，在 skill 目录（DIARY_CO
 - 「缺必填字段」：补 frontmatter 后重跑。
 - 「无法解析 frontmatter」：检查文首 `---` 是否成对、键名拼写。
 - 想强制重录：`archive_ingest.py <file> --force`（仍会留 `.bak`）。
-- 工作机 outbox 文件与主库不一致时：**以主库为准**，outbox 只是暂存副本。
+- 工作机 outbox 文件与主库不一致时：**主库是唯一事实源**；outbox 只是暂存副本，想更新主库就正常 ingest（旧主库件自动进 `.bak`），只想保主库就别 ingest 那份旧件。注意：重新 ingest 旧件会覆盖主库的新修订（旧修订在 `.bak` 可找回），拿不准先比哈希。

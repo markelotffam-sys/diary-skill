@@ -46,8 +46,33 @@ def collect(data_dir, days):
             continue
         for p in found:
             meta, body = lib.parse_frontmatter(lib.read_text(p))
+            if meta is None:
+                # 坏 frontmatter 显式标记，别静默当「无条目」（人工修订弄坏时要能看见）
+                meta = {"source": "?", "summary_1line": "〔frontmatter 损坏：%s〕" % os.path.basename(p)}
             rows.append((d, meta, body))
     return rows
+
+
+def norm_month(s):
+    m = re.match(r"^(\d{4})-(\d{1,2})$", s or "")
+    if not m:
+        sys.exit("--month 格式应为 YYYY-MM（如 2026-01），现 %r" % s)
+    y, mo = int(m.group(1)), int(m.group(2))
+    if not 1 <= mo <= 12:
+        sys.exit("--month 月份非法：%r" % s)
+    return "%04d-%02d" % (y, mo)
+
+
+def norm_week(s):
+    m = re.match(r"^(\d{4})-W(\d{1,2})$", (s or "").upper())
+    if not m:
+        sys.exit("--week 格式应为 YYYY-Www（如 2026-W02），现 %r" % s)
+    y, w = int(m.group(1)), int(m.group(2))
+    try:
+        datetime.fromisocalendar(y, w, 1)
+    except ValueError:
+        sys.exit("--week 周数非法：%r" % s)
+    return "%04d-W%02d" % (y, w)
 
 
 def main():
@@ -60,16 +85,21 @@ def main():
     args = ap.parse_args()
 
     cfg = lib.load_config()
+    if cfg.get("role") != "personal":
+        print("警告：config.role 不是 personal（%s），rollup 通常在个人机做。" % cfg.get("role"))
     lib.ensure_data_dirs(cfg)
 
     if args.month:
-        days = month_dates(args.month)
-        label = args.month
+        label = norm_month(args.month)  # 归一化：2026-1 → 2026-01，否则和 sync 的文件名对不上
+        days = month_dates(label)
     elif args.week:
-        days = week_dates(args.week)
-        label = args.week
+        label = norm_week(args.week)  # 归一化：2026-W2 → 2026-W02
+        days = week_dates(label)
     elif args.from_ and args.to:
-        days = list(lib.daterange(args.from_, args.to))
+        s_, e_ = lib.parse_date(args.from_), lib.parse_date(args.to)
+        if s_ > e_:
+            sys.exit("--from 晚于 --to：%s > %s（日期写反了）" % (args.from_, args.to))
+        days = list(lib.daterange(s_, e_))
         label = args.from_ + "_" + args.to
     else:
         sys.exit("需要 --month / --week / --from+--to")

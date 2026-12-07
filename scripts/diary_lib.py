@@ -169,7 +169,10 @@ def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
         except Exception as e:  # noqa: BLE001
             last = (1, "", str(e))
         if last[0] == 0:
-            return last
+            # rc=0 也可能是瞬态错误信封（如限速）：信封+瞬态标记才续试，否则原样返回给上层判失败
+            obj = parse_json_output(last[1])
+            if not payload_bad(obj):
+                return last
         # 只在失败时判瞬态（限速/超时/断网）；聊天正文提到 rate_limit 不会误触发
         combined = (last[1] + last[2]).lower()
         transient = any(t in combined for t in (
@@ -180,8 +183,13 @@ def run_lark(cfg, args, timeout=180, retries=4, cwd=None):
     return last
 
 
+def payload_empty_shell(obj):
+    """完全空壳（零键 dict）：大概率是输出退化，不许当「0 条」。[] 是合法空结果。"""
+    return isinstance(obj, dict) and len(obj) == 0
+
+
 def payload_bad(obj):
-    """rc=0 但载荷是错误信封（ok:false，或非 0 code 且无数据）→ 按失败处理。
+    """rc=0 但载荷是错误信封（ok:false，或非 0 code）→ 按失败处理。
     防 lark-cli 以退出码 0 + 错误 JSON 把限速/鉴权失败伪装成「0 条消息」/成功。"""
     if not isinstance(obj, dict):
         return False
@@ -189,9 +197,7 @@ def payload_bad(obj):
         return True
     code = obj.get("code")
     if code not in (None, 0, "0", ""):
-        has_data = any(obj.get(k) for k in
-                       ("data", "messages", "items", "list", "chats", "results"))
-        return not has_data
+        return True  # 顶层非 0 code 一律当错误信封（data 里的错误详情不算「有数据」）
     return False
 
 
@@ -224,7 +230,7 @@ def state_path(cfg):
 def load_state(cfg):
     p = state_path(cfg)
     if os.path.exists(p):
-        with open(p, "r", encoding="utf-8") as f:
+        with open(p, "r", encoding="utf-8-sig") as f:  # utf-8-sig：防运维手改留下 BOM 后崩 json.load
             return json.load(f)
     return {"days": {}}
 
@@ -301,9 +307,9 @@ def msg_sender_name(m):
         for k in ("name", "sender_name", "user_name"):
             if s.get(k):
                 return str(s[k])
-        for k in ("id", "sender_id", "open_id", "user_id"):
-            if s.get(k):
-                return str(s[k])
+        sid = msg_sender_id(m)  # 嵌套 dict 壳也解得出
+        if sid:
+            return sid
         return str(s.get("type", "unknown"))
     return str(s) if s else "unknown"
 
@@ -342,8 +348,8 @@ def _msg_from_obj(obj):
         elif isinstance(sub, list):
             parts = walk_collect(sub, "text", [])
             body_txt = " ".join(parts) if parts else None
-        else:
-            body_txt = c
+        if not body_txt:
+            body_txt = c  # 解析无果（如 "[1] 方案一"）就用原文，别丢正文
     elif c is not None:
         if isinstance(c, dict):
             body_txt = _msg_from_obj(c)
@@ -371,7 +377,15 @@ def msg_text(m):
         if t:
             return t
         parts = walk_collect(content, "text", [])
-        return " ".join(parts) if parts else ""
+        if parts:
+            return " ".join(parts)
+        # 无 text 键（文件/卡片等 dict）：再扫常见展示键，仍无则序列化，别静默丢
+        parts = []
+        for k in ("content", "title", "desc", "name"):
+            walk_collect(content, k, parts)
+        if parts:
+            return " ".join(dict.fromkeys(parts))
+        return json.dumps(content, ensure_ascii=False)
     s = str(content)
     if s.startswith("{") or s.startswith("["):
         obj = parse_json_output(s)
