@@ -8,7 +8,7 @@
 状态语义：IM 发现全灭 / 会话拉取全败或过半失败 / 发现降级（chat-list 兜底）/ 全通道失败
 → status=failed（--resume 会重试，至多 3 次）；否则 fetched（真·空日也是 fetched）。
 生成失败另记 gen_failed（见 backfill.md，不重采集）。
-失败时不动旧 raw/digest（好件），本次结果存 *.failed.json 备查。
+失败一律只落 *.failed.json/*.failed.md（canonical 不写），旧好件原位不动。
 """
 import argparse
 import json
@@ -442,11 +442,11 @@ def collect_day(cfg, d, force=False, dry=False):
 
     n_msg = sum(len(extract_messages(c.get("data")))
                 for c in raw["channels"]["chats"].values() if "data" in c)
-    prev = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("retries", 0)
+    prev = lib.retries_of(lib.load_state(cfg).get("days", {}).get(ds))
     kw = {"status": status, "msgs": n_msg, "chats": len(chats),
           "errors": len(raw["errors"])}
     if status == "failed":
-        kw["retries"] = int(prev) + 1
+        kw["retries"] = prev + 1
         kw["note"] = "采集失败（发现/拉取/通道有失败），--retry-failed 重试"
     else:
         kw["note"] = ""  # 重试成功后清掉旧报错
@@ -603,7 +603,7 @@ def main():
             if dayst.get("status") != "failed":
                 skip += 1  # 跳过对断路器中性（不清零）：数的是「连续尝试失败」
                 continue
-            if int(dayst.get("retries", 0)) >= RETRY_CAP and not args.force:
+            if lib.retries_of(dayst) >= RETRY_CAP and not args.force:
                 print("%s 已重试 %d 次仍失败，跳过（--retry-failed --force 可强推；或看 note 人工处理）" % (ds, RETRY_CAP))
                 skip += 1
                 stuck += 1
@@ -614,18 +614,17 @@ def main():
                 continue
             if dayst.get("status") in ("fetched", "gen_failed"):
                 if raw_ok:
-                    skip += 1
-                    consec_fail = 0
+                    skip += 1  # 跳过对断路器中性，不清零（同上）
                     continue
                 # 状态是 fetched/gen_failed 但 raw 丢了：别永久跳过（gen_failed 没材料就
                 # 再也生成不了，成缺日），重采兜底
                 print("%s 状态 %s 但 raw 缺失，重采" % (ds, dayst.get("status")))
-            if dayst.get("status") == "failed" and int(dayst.get("retries", 0)) >= RETRY_CAP:
+            if dayst.get("status") == "failed" and lib.retries_of(dayst) >= RETRY_CAP:
                 print("%s 已重试 %d 次仍失败，跳过（看 note 人工处理）" % (ds, RETRY_CAP))
                 skip += 1
                 stuck += 1
                 continue
-        elif dayst.get("status") == "failed" and int(dayst.get("retries", 0)) >= RETRY_CAP \
+        elif dayst.get("status") == "failed" and lib.retries_of(dayst) >= RETRY_CAP \
                 and not args.force:
             # 裸 --start/--end 也守重试上限（与文档「上限 3 次，--force 越过」一致），
             # 别让已判死的故障日反复白打接口
@@ -658,7 +657,7 @@ def main():
                 print("%s 重采异常：%s（保留旧状态 %s）" % (ds, e, prev_st))
             else:
                 lib.set_day_state(cfg, ds, status="failed",
-                                  retries=int(day.get("retries", 0)) + 1, note=str(e)[:200])
+                                  retries=lib.retries_of(day) + 1, note=str(e)[:200])
                 print("%s 失败：%s" % (ds, e))
         if r == "fetched":
             consec_fail = 0  # 只有真采成功才清零；跳过/试跑中性——散落补跑遇鉴权死，

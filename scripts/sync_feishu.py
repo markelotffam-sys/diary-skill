@@ -68,28 +68,22 @@ def demote_to_level(text, target):
     否则 ## 小节会被压到 ###，与日条目同级（template「##/# 都不抢层级」靠这里兑现）。
     剥离只动正文行：代码围栏里的 # 注释不碰（与 demote_headings 同规则）。"""
     if text:
-        has_h1 = has_deeper = in_fence = False
-        for ln in text.splitlines():
+        h1_idxs, deeper_idxs, in_fence = [], [], False
+        lines = text.splitlines()
+        for i, ln in enumerate(lines):
             if ln.lstrip().startswith("```"):
                 in_fence = not in_fence
                 continue
             if in_fence:
                 continue
-            if re.match(r"^# ", ln):
-                has_h1 = True
-            elif re.match(r"^#{2,6} ", ln):
-                has_deeper = True
-        if has_h1 and has_deeper:
-            kept, in_fence = [], False
-            for ln in text.splitlines():
-                if ln.lstrip().startswith("```"):
-                    in_fence = not in_fence
-                    kept.append(ln)
-                    continue
-                if not in_fence and re.match(r"^# ", ln):
-                    continue  # 剥 # 自标题
-                kept.append(ln)
-            text = "\n".join(kept)
+            if re.match(r"^#\s", ln):
+                h1_idxs.append(i)
+            elif re.match(r"^#{2,6}\s", ln):
+                deeper_idxs.append(i)
+        # 只剥「唯一 # 自标题」（恰 1 个 # 且出现在任何更深标题之前）：正文按 template
+        # 用多个 # 写主节是内容结构不许动（否则云端静默丢主节标题）；# 混进围栏更不碰
+        if len(h1_idxs) == 1 and deeper_idxs and h1_idxs[0] < min(deeper_idxs):
+            text = "\n".join(ln for i, ln in enumerate(lines) if i != h1_idxs[0])
     lvl = min_heading_level(text)
     if lvl is None:
         return text
@@ -100,7 +94,13 @@ def load_entry(data_dir, d):
     ds = d.isoformat()
     metas = []
     for p in sorted(glob.glob(os.path.join(data_dir, "entries", "*", ds + ".md"))):
-        meta, body = lib.parse_frontmatter(lib.read_text(p))
+        try:
+            meta, body = lib.parse_frontmatter(lib.read_text(p))
+        except (UnicodeDecodeError, OSError) as e:
+            # 坏编码/读失败显式标记：单个 GBK 保存的条目别让整月 sync traceback 卡死
+            metas.append(({"source": "?", "summary_1line": "〔读取失败：%s〕" % os.path.basename(p)},
+                          "〔读取失败（%s）：%s〕" % (type(e).__name__, os.path.basename(p)), p))
+            continue
         if meta is None:
             # 坏 frontmatter 显式标记（与 rollup 一致）：别把裸 frontmatter 无标记渲进云文档
             meta = {"source": "?", "summary_1line": "〔frontmatter 损坏：%s〕" % os.path.basename(p)}
@@ -111,10 +111,15 @@ def load_entry(data_dir, d):
 
 def render_month(data_dir, ym):
     days = month_days(ym)
-    missing, parts, n_entries = [], [], 0
+    missing, parts, n_entries, present, rev_ids = [], [], 0, [], []
     month_review = os.path.join(data_dir, "reviews", ym + ".md")
     if os.path.exists(month_review):
-        _, body = lib.parse_frontmatter(lib.read_text(month_review))
+        try:
+            _, body = lib.parse_frontmatter(lib.read_text(month_review))
+        except (UnicodeDecodeError, OSError) as e:
+            # 读不动就以标记镜像（可见降级）；rev_ids 仍记上，防下次缺了被当「云端该删」
+            body = "〔月记读取失败（%s）：%s.md，回修本地文件后重跑 sync〕" % (type(e).__name__, ym)
+        rev_ids.append(ym)
         parts.append("# 月记")
         parts.append("")
         parts.append(demote_to_level(body.strip(), 2))  # 月记正文小节落 ##（与周标题同级，不抢 ### 日条目）
@@ -125,7 +130,6 @@ def render_month(data_dir, ym):
         iso = d.isocalendar()
         weeks.setdefault((iso[0], iso[1]), []).append(d)
     month_num = int(ym.split("-")[1])
-    present = []
 
     for (iy, iw) in sorted(weeks):
         ds_in = weeks[(iy, iw)]
@@ -135,7 +139,11 @@ def render_month(data_dir, ym):
         # 相邻两个月文档各整段出现一次，早月日条目被晚月重复
         wk_mon = date.fromisocalendar(iy, iw, 1)
         if os.path.exists(wrev) and (wk_mon + timedelta(days=3)).month == month_num:
-            _, body = lib.parse_frontmatter(lib.read_text(wrev))
+            try:
+                _, body = lib.parse_frontmatter(lib.read_text(wrev))
+            except (UnicodeDecodeError, OSError) as e:
+                body = "〔周记读取失败（%s）：%d-W%02d.md，回修本地文件后重跑 sync〕" % (type(e).__name__, iy, iw)
+            rev_ids.append("%d-W%02d" % (iy, iw))
             wparts.append("### 周记")
             wparts.append("")
             wparts.append(demote_to_level(body.strip(), 4))
@@ -160,7 +168,7 @@ def render_month(data_dir, ym):
                 iy, iw, ds_in[0].strftime("%m-%d"), ds_in[-1].strftime("%m-%d")))
             parts.append("")
             parts.extend(wparts)
-    return "\n".join(parts).rstrip() + "\n", missing, n_entries, present
+    return "\n".join(parts).rstrip() + "\n", missing, n_entries, present, rev_ids
 
 
 def state_path(cfg):
@@ -177,6 +185,10 @@ def load_sync_state(cfg):
                      "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % (p, e))
         if not isinstance(st, dict):
             sys.exit("sync_state.json 损坏（%s）：根对象不是 JSON 对象——删掉该文件让脚本重建"
+                     "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % p)
+        if any(not isinstance(v, dict) for v in st.values()):
+            # 月份记录被手改成字符串/列表时给「删了重建」指引，别在 rec.get 处裸 AttributeError
+            sys.exit("sync_state.json 损坏（%s）：月份记录不是 JSON 对象——删掉该文件让脚本重建"
                      "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % p)
         return st
     return {}
@@ -216,9 +228,17 @@ def main():
                      "（防止把日记写进工作租户云端）；确要跑加 --force。" % cfg.get("role"))
     lib.ensure_data_dirs(cfg)
 
-    md, missing, n_entries, present = render_month(cfg["data_dir"], args.month)
-    if n_entries == 0:
+    md, missing, n_entries, present, rev_ids = render_month(cfg["data_dir"], args.month)
+    if n_entries == 0 and not rev_ids:
+        # 只有「日条目和周/月记全无」才跳过：光有月/周记也是内容，得进文档（否则云端静默缺记）
         print("%s 无任何条目，跳过（不建空文档）。" % args.month)
+        # 本地整月内容全没了时别无声无息：云端可能还挂着上次同步的旧镜像（方向安全、
+        # 不动云端，但人得知道云端滞留着旧内容）
+        prev = load_sync_state(cfg).get(args.month) or {}
+        labels = (prev.get("days") or []) + [x + "（周/月记）" for x in (prev.get("reviews") or [])]
+        if labels:
+            print("⚠️ 警告：本地 %s 已无任何内容，云端文档「日记 %s」仍是上次同步的旧镜像（含 %s）；"
+                  "云端本次不动，确认内容真没了要下架就手动删云端文档。" % (args.month, args.month, ", ".join(labels)))
         return
     h = lib.body_hash(md)
     st = load_sync_state(cfg)
@@ -233,18 +253,25 @@ def main():
         print("（若云文档已被删/移走：删 sync_state.json 里该月记录再 sync 强制重建，"
               "或 --doc <新TOKEN> 指到新文档）")
         return
-    # 删云端防呆：block_replace 是整月镜像，本地已无条目而云端有的天会被整块删掉
-    # （云端可能是最后一份可读副本）。只拦「上次同步过、现在没了」的天——没同步过的
-    # 新缺日不拦（到一天同步一天的增量流程不受影响）；--force 才放行真删
+    # 删云端防呆：block_replace 是整月镜像，本地已无内容而云端有的块会被整块删掉
+    # （云端可能是最后一份可读副本）——日条目和周/月记都查。只拦「上次同步过、现在
+    # 没了」的块（sync_state 记 days/reviews 清单）：没同步过的新缺日不拦，到一天同步
+    # 一天的增量流程不受影响；--force 才放行真删
     prev_days = set(rec.get("days") or [])
     gone = sorted(prev_days - set(present))
-    if gone:
+    prev_revs = set(rec.get("reviews") or [])
+    gone_revs = sorted(prev_revs - set(rev_ids))
+    if gone or gone_revs:
+        labels = gone + [g + "（周/月记）" for g in gone_revs]
         if not args.dry_run and not args.force:
-            sys.exit("拒绝：%s 上次同步过的 %s 现在本地已无条目——block_replace 整月镜像"
-                     "会把云端这些天删掉（云端可能是最后一份副本）。补齐本地条目再跑；"
-                     "确要删云端加 --force。" % (args.month, ", ".join(gone)))
-        print("⚠️ 警告：上次同步过的 %s 本地已无条目，%s将把云端这些天删掉"
-              % (", ".join(gone), "实跑" if args.dry_run else "本次"))
+            sys.exit("拒绝：%s 上次同步过的 %s 现在本地已无内容——block_replace 整月镜像"
+                     "会把云端这些删掉（云端可能是最后一份副本）。补齐本地内容再跑；"
+                     "确要删云端加 --force。" % (args.month, ", ".join(labels)))
+        # 文案跟行为走：无 --force 的 dry-run，实跑会拒绝，别说成「会删」误导人补 --force
+        act = ("实跑会拒绝并退出（要删得加 --force）" if (args.dry_run and not args.force)
+               else "实跑（--force）将把云端这些删掉" if args.dry_run
+               else "本次（--force）将把云端这些删掉")
+        print("⚠️ 警告：上次同步过的 %s 本地已无内容——%s" % (", ".join(labels), act))
 
     sync_dir = os.path.join(cfg["data_dir"], "reviews", "_sync")
     os.makedirs(sync_dir, exist_ok=True)
@@ -300,6 +327,7 @@ def main():
         st[args.month] = {"doc_id": new_id,
                           "body_hash": h if ok_result else "",
                           "days": present,  # 本次镜像覆盖的日子（删云端防呆用，见下）
+                          "reviews": rev_ids,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "created"}
         save_sync_state(cfg, st)
@@ -332,6 +360,7 @@ def main():
     if rc == 0 and env_ok and result in ("", "success"):
         st[args.month] = {"doc_id": doc_id, "body_hash": h,
                           "days": present,
+                          "reviews": rev_ids,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "success"}
         save_sync_state(cfg, st)
@@ -341,6 +370,7 @@ def main():
         # 下次 sync 必重写；退 1 让外层感知残缺
         st[args.month] = {"doc_id": doc_id, "body_hash": "",
                           "days": present,
+                          "reviews": rev_ids,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result}
         save_sync_state(cfg, st)
@@ -358,6 +388,7 @@ def main():
         # 但原来已有合法 doc_id 时不许被误传的 --doc 顶掉（只在原记录无 doc_id 时回填）
         st[args.month] = {"doc_id": rec.get("doc_id") or doc_id, "body_hash": "",
                           "days": rec.get("days") or [],  # 失败不缩清单：云端实际状态未知，保守防删
+                          "reviews": rec.get("reviews") or [],
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": "update_failed"}
         save_sync_state(cfg, st)

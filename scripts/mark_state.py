@@ -96,8 +96,8 @@ def main():
     # 只有采集失败计 retries（生成失败是 Phase 2 自己重跑，不动采集重试预算）；
     # 重入 failed 不重复扣预算
     if args.status == "failed" and cur != "failed":
-        prev = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("retries", 0)
-        kw["retries"] = int(prev) + 1
+        prev = lib.retries_of(lib.load_state(cfg).get("days", {}).get(args.date))
+        kw["retries"] = prev + 1
 
     # 先写索引再落 state（generated 才写索引，gen_failed 的残次稿别污染后 3 天生成上下文）：
     # 反过来被 kill 会留下「state=generated 但索引无行」，后 3 天丢 loop 链；索引先有行

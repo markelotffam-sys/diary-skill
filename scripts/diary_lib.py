@@ -210,8 +210,10 @@ def payload_success_shell(obj):
     for k, v in obj.items():
         if k in envelope:
             continue
-        if k == "data" and (v is None or v == {}):
-            continue  # 空 data：没有任何结果列表，也算成功壳/降级
+        if k == "data" and (v is None or v == "" or v == {}
+                           or (isinstance(v, dict) and v
+                               and all(str(kk) in envelope for kk in v))):
+            continue  # 空 data / 嵌套纯信封：没有任何结果列表，也算成功壳/降级
         return False
     return True
 
@@ -273,13 +275,22 @@ def load_state(cfg):
         except (ValueError, UnicodeDecodeError, OSError) as e:
             sys.exit("状态文件损坏（%s）：%s——删掉该文件让脚本重建（各日状态可从 "
                      "cache/raw 与产物核对后用 mark_state 补）" % (p, e))
-        if not isinstance(st, dict) or not isinstance(st.get("days"), dict):
-            # 合法 JSON 但根/days 不是对象（[]、null、字符串、手改错结构）也走同一恢复指引，
-            # 别让 .get() 裸 AttributeError 吓到运维
-            sys.exit("状态文件损坏（%s）：根对象/days 不是 JSON 对象——删掉该文件让脚本重建"
+        if not isinstance(st, dict) or not isinstance(st.get("days"), dict) \
+                or any(not isinstance(v, dict) for v in st["days"].values()):
+            # 合法 JSON 但根/days/日条目不是对象（[]、null、字符串、手改错结构）也走同一
+            # 恢复指引，别让 .get() 裸 AttributeError 吓到运维
+            sys.exit("状态文件损坏（%s）：根对象/days/日条目不是 JSON 对象——删掉该文件让脚本重建"
                      "（各日状态可从 cache/raw 与产物核对后用 mark_state 补）" % p)
         return st
     return {"days": {}}
+
+
+def retries_of(dayst):
+    """retries 读数：缺/None/非数字都当 0——手改状态文件不许把续跑卡死在 TypeError。"""
+    try:
+        return int((dayst or {}).get("retries") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def save_state(cfg, st):

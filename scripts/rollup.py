@@ -45,7 +45,15 @@ def collect(data_dir, days):
             rows.append((d, None, None))
             continue
         for p in found:
-            meta, body = lib.parse_frontmatter(lib.read_text(p))
+            try:
+                meta, body = lib.parse_frontmatter(lib.read_text(p))
+            except (UnicodeDecodeError, OSError) as e:
+                # 坏编码/读失败显式标记（与 sync load_entry 一致）：单个 GBK 条目别让
+                # 整月 rollup traceback 卡死
+                rows.append((d, {"source": "?",
+                                 "summary_1line": "〔读取失败：%s〕" % os.path.basename(p)},
+                             "〔读取失败（%s）：%s〕" % (type(e).__name__, os.path.basename(p))))
+                continue
             if meta is None:
                 # 坏 frontmatter 显式标记，别静默当「无条目」（人工修订弄坏时要能看见）
                 meta = {"source": "?", "summary_1line": "〔frontmatter 损坏：%s〕" % os.path.basename(p)}
