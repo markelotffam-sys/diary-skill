@@ -12,6 +12,7 @@ gen_failed = 采集成功但生成失败（直接重跑生成，不重采集）�
 """
 import argparse
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,9 +39,10 @@ def main():
     args.date = lib.parse_date(args.date).isoformat()  # 归一化：2026-7-8 → 2026-07-08，防状态键错位
 
     cur = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("status")
-    if args.status == "generated" and cur == "failed" and not args.force:
-        sys.exit("拒绝：%s 当前是采集失败 failed，不能直接标 generated（会把故障日写成空日记）。"
-                 "先 --retry-failed 重采集；确认旧材料够生成再用 --force。" % args.date)
+    if args.status in ("generated", "gen_failed") and cur == "failed" and not args.force:
+        sys.exit("拒绝：%s 当前是采集失败 failed，不能标 %s（会把故障日当采集成功，"
+                 "--resume 就不再重采、生成直接吃残缺材料）。"
+                 "先 --retry-failed 重采集；确认旧材料够用再用 --force。" % (args.date, args.status))
 
     # 标 generated 前先验产物：文件在、frontmatter 可解析、日期对得上、摘要在。
     # 产品缺失/写错路径时这里直接失败，别让状态机静默少一天（--force 才放行）
@@ -73,6 +75,10 @@ def main():
             if str(meta.get("status", "")).strip() not in ("normal", "empty") and not args.force:
                 sys.exit("拒绝：产物 status=%r 不在 normal/empty（先修产物；确要推进加 --force）"
                          % meta.get("status"))
+            src = str(meta.get("source", "") or "").strip()
+            if src and not re.match(r"^[A-Za-z0-9_\-]+$", src) and not args.force:
+                sys.exit("拒绝：产物 source=%r 含非常规字符（个人机 ingest 只认字母数字_-，"
+                         "写了也入不了库；先修产物；确要推进加 --force）" % src)
             if not (body or "").strip() and not args.force:
                 sys.exit("拒绝：产物正文为空 %s（半成品？先补正文再标；确要推进加 --force）" % outp)
 
@@ -83,8 +89,8 @@ def main():
         kw["note"] = "采集失败，--retry-failed 重试"
     elif args.status == "gen_failed":
         kw["note"] = "生成失败，直接重跑生成"
-    elif args.status == "generated":
-        kw["note"] = ""  # 成功后清掉旧报错
+    else:
+        kw["note"] = ""  # generated/fetched/pending 等都清掉旧报错，别让陈年 note 误导
 
     # 只有采集失败计 retries（生成失败是 Phase 2 自己重跑，不动采集重试预算）；
     # 重入 failed 不重复扣预算

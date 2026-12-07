@@ -4,7 +4,7 @@
 用法：
   python sync_feishu.py [--month 2026-01] [--dry-run] [--doc TOKEN]
 结构：文档标题「日记 YYYY-MM」，开头可有 `# 月记`，`##` 分周、`###` 到日。
-嵌入正文的标题整体降 2 级，避免和周/日标题抢大纲层级。
+嵌入正文的标题按内容最小层级对齐目标（月记 `##`、周/日 `####`），避免和周/日标题抢大纲层级。
 建文档失败时走手动兜底（渲染稿留在 reviews/_sync/），本地主库不受影响。
 """
 import argparse
@@ -13,7 +13,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diary_lib as lib  # noqa: E402
@@ -114,7 +114,8 @@ def render_month(data_dir, ym):
         for d in ds_in:
             entries = load_entry(data_dir, d)
             if not entries:
-                missing.append(d.isoformat())
+                if d <= date.today():
+                    missing.append(d.isoformat())  # 未来日不算缺（当月跑月文档别虚报一堆缺失）
                 continue
             n_entries += 1
             parts.append("### %s %s" % (d.strftime("%m-%d"), lib.weekday_zh(d)))
@@ -134,7 +135,11 @@ def state_path(cfg):
 def load_sync_state(cfg):
     p = state_path(cfg)
     if os.path.exists(p):
-        return json.loads(lib.read_text(p))
+        try:
+            return json.loads(lib.read_text(p))
+        except ValueError as e:
+            sys.exit("sync_state.json 损坏（%s）：%s——删掉该文件让脚本重建"
+                     "（各月 doc_id 会丢，需要 --doc <TOKEN> 重挂，别裸重跑 create）" % (p, e))
     return {}
 
 
@@ -224,7 +229,7 @@ def main():
                       or data.get("docx_token") or data.get("token")
                       or obj.get("document_id") or obj.get("doc_token") or obj.get("doc_id")
                       or obj.get("docx_token") or obj.get("token"))
-            result = str(data.get("result") or obj.get("result") or "")
+            result = str(data.get("result") or obj.get("result") or "").strip().lower()
         if not new_id:
             # 建文档可能已成功只是解析不出 token：把 stdout 留档，人工捞 token 后 --doc 续跑，
             # 别直接重跑（会重复建「日记 YYYY-MM」）
@@ -264,11 +269,13 @@ def main():
     result = ""
     if isinstance(obj, dict) and not lib.payload_bad(obj):
         data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
-        result = str(data.get("result") or obj.get("result") or "")  # result 兜顶层
-    # 成功集与 create 对齐：信封正常且 result 缺失也算完整成功（CLI 可能不带 result 字段，
-    # 否则会陷入「云端已写好但每次退 1 重写」的假失败循环）；partial_success/未知值仍按
-    # 失败处理——内容残缺不许骗过「已是最新」自检
-    if rc == 0 and obj is not None and not lib.payload_bad(obj) and result in ("", "success"):
+        result = str(data.get("result") or obj.get("result") or "").strip().lower()  # result 兜顶层
+    # 成功要凭据：非空 dict 信封（{}/[]/垃圾 JSON 不算）且 ok:true / code:0 / result:"success"
+    # 三者之一，result 缺失也认（CLI 可能不带 result 字段，否则陷入「云端已写好但每次退 1
+    # 重写」的假失败循环）；partial_success/未知值仍按失败——rc=0 的空壳不许骗过「已是最新」
+    env_ok = (isinstance(obj, dict) and obj and not lib.payload_bad(obj)
+              and (obj.get("ok") is True or obj.get("code") == 0 or result == "success"))
+    if rc == 0 and env_ok and result in ("", "success"):
         st[args.month] = {"doc_id": doc_id, "body_hash": h,
                           "synced_at": datetime.now().isoformat(timespec="seconds"),
                           "result": result or "success"}

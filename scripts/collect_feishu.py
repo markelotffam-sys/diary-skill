@@ -91,7 +91,8 @@ def chat_pairs(obj):
 def truncation_flags(o):
     """找翻页截断迹象（--page-all 有约 40 页上限）。
     只在信封 dict 层找（不进列表——消息对象里的同名键不算）；同层 has_more 显式为假时
-    该层 page_token（末页游标）不算截断。"""
+    该层 page_token（末页游标）不算截断。假定信封只出现在 dict 层——若 CLI 把信封塞进
+    list 元素（如 {list:[{has_more:true}]}）本检测会漏，extract_messages 同形状也抽不出。"""
     hits = []
 
     def rec(x):
@@ -188,9 +189,13 @@ def discover_chats(cfg, d, dry=False):
                 extra, lerr = _chatlist_fetch(cfg, dry)
                 have = {c["chat_id"] for c in chats}
                 added = [c for c in extra if c["chat_id"] not in have]
-                return (chats + added), "messages-search", (
-                    "发现结果翻页截断（40 页上限），已并入 chat-list 补 %d 个会话（覆盖不保证）%s"
-                    % (len(added), ("；" + lerr) if lerr else ""))
+                note = ("发现结果翻页截断（40 页上限），已并入 chat-list 补 %d 个会话（覆盖不保证）%s"
+                        % (len(added), ("；" + lerr) if lerr else ""))
+                if lerr:
+                    # 补漏本身失败：覆盖确定不全，标 failed 让 --retry-failed 接住，
+                    # 别把缺尾巴的大群日当 fetched 放进生成队列
+                    return (chats + added), "messages-search-cover-incomplete", note
+                return (chats + added), "messages-search", note
             else:
                 return chats, ("messages-search" if chats else "messages-search-empty"), ""
     else:
@@ -255,6 +260,8 @@ def pull_chat_window(cfg, cid, start, end, dry, depth=0):
 
 
 def is_bot(m):
+    if not isinstance(m, dict):
+        return False  # 字段漂移混进非 dict 条目：不当机器人也不抛错（调用方跳过即可）
     s = m.get("sender") or {}
     if isinstance(s, dict):
         t = str(s.get("type", "") or s.get("sender_type", "")).lower()
@@ -390,6 +397,8 @@ def collect_day(cfg, d, force=False, dry=False):
         status = "failed"  # 过半会话拉取失败：digest 残缺，宁可重试
     if method == "chat-list-fallback":
         status = "failed"  # 发现降级（chat-list 无日期过滤）→ 历史会话不全
+    if method == "messages-search-cover-incomplete":
+        status = "failed"  # 发现截断且补漏失败 → 覆盖确定不全，等重采
 
     # --force 重抓失败但旧状态是 generated：无条件保留旧状态（产物在，raw 可能已按「核验后
     # 可删」清掉，别拿文件存在性当判据）；gen_failed 仅在 raw 还在时保留（raw 也没了就如实
@@ -402,8 +411,8 @@ def collect_day(cfg, d, force=False, dry=False):
         fail_raw = raw_path[:-5] + ".failed.json"
         lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
         dg_path0 = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
-        if os.path.exists(dg_path0):
-            lib.write_text_atomic(dg_path0[:-3] + ".failed.md", build_digest(cfg, ds, raw))
+        os.makedirs(os.path.dirname(dg_path0), exist_ok=True)
+        lib.write_text_atomic(dg_path0[:-3] + ".failed.md", build_digest(cfg, ds, raw))
         lib.set_day_state(cfg, ds, status=prev_st,
                           errors=len(raw["errors"]),
                           note="重抓失败（%d 错误），保留旧材料与旧状态；现场在 *.failed.*，要重来用 --date %s --force"
@@ -411,22 +420,21 @@ def collect_day(cfg, d, force=False, dry=False):
         print("%s 重抓失败：保留旧材料与旧状态 %s（%d 错误，现场 %s）" % (ds, prev_st, len(raw["errors"]), fail_raw))
         return "failed"
 
-    # 写 raw/digest：失败且已有旧好件时保留旧件，本次结果存 .failed.* 备查。
+    # 写 raw/digest：失败且旧好件（raw 或 digest 任一在）时整体保留，本次结果存 .failed.*。
+    # 两者当一个整体，别出现「旧 raw + 新失败 digest」的混装被生成当好件。
     # 原子写（tmp+replace）：防 kill 在写一半时留下半截 raw 被 --resume 当好件跳过
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
-    if status == "failed" and os.path.exists(raw_path):
-        fail_raw = raw_path[:-5] + ".failed.json"
-        lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
-        print("⚠️ %s 重抓失败：保留旧 raw，本次结果存 %s" % (ds, fail_raw))
-    else:
-        lib.write_text_atomic(raw_path, json.dumps(raw, ensure_ascii=False, indent=1))
-
     digest = build_digest(cfg, ds, raw)
     dg_path = os.path.join(cfg["data_dir"], "cache", "digest", ds + ".md")
     os.makedirs(os.path.dirname(dg_path), exist_ok=True)
-    if status == "failed" and os.path.exists(dg_path):
+    keep_old = status == "failed" and (os.path.exists(raw_path) or os.path.exists(dg_path))
+    if keep_old:
+        fail_raw = raw_path[:-5] + ".failed.json"
+        lib.write_text_atomic(fail_raw, json.dumps(raw, ensure_ascii=False, indent=1))
         lib.write_text_atomic(dg_path[:-3] + ".failed.md", digest)
+        print("⚠️ %s 重抓失败：保留旧 raw/digest（整体），本次结果存 %s" % (ds, fail_raw))
     else:
+        lib.write_text_atomic(raw_path, json.dumps(raw, ensure_ascii=False, indent=1))
         lib.write_text_atomic(dg_path, digest)
 
     n_msg = sum(len(extract_messages(c.get("data")))
@@ -445,24 +453,23 @@ def collect_day(cfg, d, force=False, dry=False):
     return status
 
 
-def deep_has_list_items(o):
-    """递归看有没有任何非空 list（用于抓「有条目却抽 0 条消息」的信封层级漂移）。"""
-    if isinstance(o, list):
-        return bool(o) or any(deep_has_list_items(i) for i in o)
-    if isinstance(o, dict):
-        return any(deep_has_list_items(v) for v in o.values())
-    return False
+# 信封键：这些键的值（含 msg/message 等非空字符串）都是回执元数据，不当「内容」
+ENVELOPE_KEYS = frozenset(("ok", "code", "msg", "message", "success",
+                           "request_id", "trace_id"))
 
 
 def shelf_empty(data):
     """「空架」判断：None/空列表/全空（递归）的 dict 都跳过，别在 digest 里堆空 ```json```。
-    bool 是信封旗标（ok/has_more 等）不算内容；{"ok":true,"data":{"items":[]}} 也算空架。"""
+    bool 是信封旗标（ok/has_more 等）不算内容；信封键（msg/message/request_id 等字符串）
+    也不算内容；{"code":0,"msg":"success","data":{"items":[]}} 也算空架。"""
     if data is None:
         return True
     if isinstance(data, (list, tuple)):
         return len(data) == 0
     if isinstance(data, dict):
-        for v in data.values():
+        for k, v in data.items():
+            if str(k).lower() in ENVELOPE_KEYS:
+                continue  # 信封键（含 msg/message 字符串）不当内容
             if isinstance(v, bool):
                 continue  # 信封旗标不当内容
             if isinstance(v, dict):
@@ -497,7 +504,7 @@ def build_digest(cfg, ds, raw):
         msgs = extract_messages(ch.get("data"))
         kept, my_seen, senders = [], False, set()
         for m in msgs:
-            if is_bot(m):
+            if not isinstance(m, dict) or is_bot(m):
                 continue
             sid = lib.msg_sender_id(m)
             txt = lib.msg_text(m)[:MSG_TEXT_LIMIT]
@@ -613,6 +620,15 @@ def main():
                 stuck += 1
                 consec_fail = 0
                 continue
+        elif dayst.get("status") == "failed" and int(dayst.get("retries", 0)) >= RETRY_CAP \
+                and not args.force:
+            # 裸 --start/--end 也守重试上限（与文档「上限 3 次，--force 越过」一致），
+            # 别让已判死的故障日反复白打接口
+            print("%s 已重试 %d 次仍失败，跳过（--force 可强推；或看 note 人工处理）" % (ds, RETRY_CAP))
+            skip += 1
+            stuck += 1
+            consec_fail = 0
+            continue
         try:
             r = collect_day(cfg, d,
                             force=args.force or args.retry_failed,
@@ -627,10 +643,19 @@ def main():
         except Exception as e:  # noqa: BLE001
             fail += 1
             r = "failed"
-            prev = (lib.load_state(cfg).get("days", {}).get(ds, {}) or {}).get("retries", 0)
-            lib.set_day_state(cfg, ds, status="failed",
-                              retries=int(prev) + 1, note=str(e)[:200])
-            print("%s 失败：%s" % (ds, e))
+            day = lib.load_state(cfg).get("days", {}).get(ds, {}) or {}
+            prev_st = day.get("status", "")
+            raw_p = os.path.join(cfg["data_dir"], "cache", "raw", ds + ".json")
+            if prev_st == "generated" or (prev_st == "gen_failed" and os.path.exists(raw_p)):
+                # 意外异常也不许把生成中的日子打回 failed（会连索引行一起清掉）：
+                # 保旧状态，异常现场进 note
+                lib.set_day_state(cfg, ds, status=prev_st,
+                                  note="重采意外异常已保旧状态：%s" % str(e)[:150])
+                print("%s 重采异常：%s（保留旧状态 %s）" % (ds, e, prev_st))
+            else:
+                lib.set_day_state(cfg, ds, status="failed",
+                                  retries=int(day.get("retries", 0)) + 1, note=str(e)[:200])
+                print("%s 失败：%s" % (ds, e))
         consec_fail = 0 if r in ("fetched", "skipped", "dry-run") else consec_fail + 1
         if consec_fail >= 5:
             print("—— 采集中断：连续 %d 天失败，疑似 lark-cli 鉴权过期/网络故障。"

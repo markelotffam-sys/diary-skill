@@ -7,7 +7,7 @@
 | 通道 | 命令 | 时间语义 | 备注 |
 |---|---|---|---|
 | 活跃会话发现 | `lark-cli im +messages-search --query "" --exclude-sender-type bot --start "2026-01-05T00:00:00+08:00" --end "2026-01-05T23:59:59+08:00" --page-all --no-reactions --format json` | 含头含尾 | 空 query 靠时间过滤；结果里抽 `chat_id`/`chat_name`。自动翻页上限 40 页（约 2000 条），大群单日可能截断——脚本检测到截断迹象（`has_more`/`page_token`）会并入 chat-list 补漏并在 errors 里明示 |
-| 会话全文 | `lark-cli im +chat-messages-list --chat-id oc_xxx --start "2026-01-05T00:00:00+08:00" --end "2026-01-06T00:00:00+08:00" --order asc --page-all --page-limit 40 --no-reactions --format json` | 半开区间 [start, end) | 单聊可用 `--user-id ou_xxx`（需 `--as user`）；page-size 50。截断迹象会按时间对半分片重拉合并（深度 ≤3），仍截断在 errors 明示 |
+| 会话全文 | `lark-cli im +chat-messages-list --chat-id oc_xxx --start "2026-01-05T00:00:00+08:00" --end "2026-01-06T00:00:00+08:00" --order asc --page-all --page-limit 40 --no-reactions --format json` | 半开区间 [start, end) | 单聊可用 `--user-id ou_xxx`（需 `--as user`）；单页约 50 条 × `--page-limit` 40 页 ≈ 2000 条上限。截断迹象会按时间对半分片重拉合并（深度 ≤3），仍截断在 errors 明示 |
 | 日程 | `lark-cli calendar +agenda --start D --end D` | `--end` 含当天 | |
 | 视频会议 | `lark-cli vc +search --start D --end D` | `--end` 含当天 23:59:59 | 跨度上限 1 个月，按天查无碍 |
 | 纪要/妙记 | `lark-cli minutes +search --start D --end D` | 同上 | lark-minutes 是空壳，实挂 lark-meeting |

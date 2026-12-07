@@ -79,8 +79,9 @@ def write_text_atomic(path, text):
 
 
 def parse_frontmatter(text):
-    """返回 (meta dict|None, body str)。容忍 BOM；值两端成对引号剥掉。"""
-    text = (text or "").lstrip("﻿")
+    """返回 (meta dict|None, body str)。容忍 BOM 与前导空白/空行（LLM 常见笔误）；
+    值两端成对引号剥掉。"""
+    text = (text or "").lstrip("﻿").lstrip()
     if not text.startswith("---"):
         return None, text
     m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
@@ -250,7 +251,11 @@ def load_state(cfg):
     p = state_path(cfg)
     if os.path.exists(p):
         with open(p, "r", encoding="utf-8-sig") as f:  # utf-8-sig：防运维手改留下 BOM 后崩 json.load
-            return json.load(f)
+            try:
+                return json.load(f)
+            except ValueError as e:
+                sys.exit("状态文件损坏（%s）：%s——删掉该文件让脚本重建（各日状态可从 "
+                         "cache/raw 与产物核对后用 mark_state 补）" % (p, e))
     return {"days": {}}
 
 
@@ -265,17 +270,17 @@ def save_state(cfg, st):
 
 
 def drop_index_rows(data_dir, date_str):
-    """清掉该日的索引行（状态离开 generated 时用）：重做中的日子别被后 3 天当
-    「最近已生成日」承接旧 open_loops（僵尸 loop 复活）。工作机临时索引 cache/ 同清。"""
+    """清掉该日的工作机临时索引行（状态离开 generated 时用）：重做中的日子别被后 3 天当
+    「最近已生成日」承接旧 open_loops（僵尸 loop 复活）。只动 cache/index.md——个人主库
+    data_dir/index.md 是归档索引（ingest 维护），状态机无权删它的行。"""
+    idx = os.path.join(data_dir, "cache", "index.md")
+    if not os.path.exists(idx):
+        return
     pat = re.compile(r"^- %s \[" % re.escape(date_str))
-    for idx in (os.path.join(data_dir, "index.md"),
-                os.path.join(data_dir, "cache", "index.md")):
-        if not os.path.exists(idx):
-            continue
-        lines = read_text(idx).splitlines()
-        kept = [ln for ln in lines if not pat.match(ln)]
-        if len(kept) != len(lines):
-            write_text_atomic(idx, "\n".join(kept) + "\n")
+    lines = read_text(idx).splitlines()
+    kept = [ln for ln in lines if not pat.match(ln)]
+    if len(kept) != len(lines):
+        write_text_atomic(idx, "\n".join(kept) + "\n")
 
 
 def set_day_state(cfg, date_str, **kw):

@@ -70,7 +70,7 @@ python scripts/rollup.py --month 2026-01
 python scripts/sync_feishu.py --month 2026-01 --dry-run   # 先看计划
 python scripts/sync_feishu.py --month 2026-01             # 实跑（--month 缺省当月）
 ```
-在线版结构：文档标题「日记 YYYY-MM」，文档开头可有 `# 月记`，内部 `##` 分周、`###` 到日（嵌入的日记正文标题整体降 2 级不抢层级）。**只在个人机写个人飞书**（`role` 不是 personal 时脚本直接拒绝，`--force` 才放行）。首次 sync 建文档（默认进「我的文档库」），token 记入 `sync_state.json`；后续整月镜像幂等重渲染。建文档失败 → 脚本退 1 并把输出留档 `reviews/_sync/<month>.create.log`；若文档其实已建好，捞出 token 后用 `--doc <TOKEN>` 续跑，**别裸重跑（会重复建文档）**；渲染稿在 `$DATA/reviews/_sync/`，手动导入兜底，本地主库不受影响。
+在线版结构：文档标题「日记 YYYY-MM」，文档开头可有 `# 月记`，内部 `##` 分周、`###` 到日（嵌入的日记正文标题按内容最小层级对齐目标层级——月记 `##`、周/日 `####`，不抢大纲层级）。**只在个人机写个人飞书**（`role` 不是 personal 时脚本直接拒绝，`--force` 才放行）。首次 sync 建文档（默认进「我的文档库」），token 记入 `sync_state.json`；后续整月镜像幂等重渲染。建文档失败 → 脚本退 1 并把输出留档 `reviews/_sync/<month>.create.log`；若文档其实已建好，捞出 token 后用 `--doc <TOKEN>` 续跑，**别裸重跑（会重复建文档）**；渲染稿在 `$DATA/reviews/_sync/`，手动导入兜底，本地主库不受影响。
 
 ## 4. 安全红线
 

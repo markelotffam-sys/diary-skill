@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diary_lib as lib  # noqa: E402
@@ -105,15 +105,20 @@ def main():
         sys.exit("需要 --month / --week / --from+--to")
 
     rows = collect(cfg["data_dir"], days)
-    # 空日/缺失按天计（同日多来源别重复计数）；占位 []/无/- 不算内容
+    # 空日/缺失按天计（同日多来源别重复计数）；占位 []/无/- 不算内容。
+    # 未来日不算缺失（当月月中跑月报别虚报一堆「缺」）
+    today = date.today()
     empties = {d for d, m, _ in rows if m and m.get("status") == "empty"}
-    missing = {d for d, m, _ in rows if m is None}
+    missing = {d for d, m, _ in rows if m is None and d <= today}
+    future = [d for d in days if d > today]
+    n_with = sum(1 for _, m, _ in rows if m)
     people = Counter()
     loops = []
     lines = []
     for d, meta, _ in rows:
         if not meta:
-            lines.append("- %s %s 〔无条目〕" % (d.isoformat(), lib.weekday_zh(d)))
+            lines.append("- %s %s %s" % (d.isoformat(), lib.weekday_zh(d),
+                                         "〔未来〕" if d > today else "〔无条目〕"))
             continue
         for p in [x.strip() for x in re.split(r"[;；]", meta.get("people") or "")
                   if x.strip() and x.strip() not in ("[]", "无", "-")]:
@@ -127,8 +132,9 @@ def main():
             " 〔空〕" if meta.get("status") == "empty" else ""))
 
     out = ["# 草稿 %s（自动生成，供补写周/月记正文）" % label, "",
-           "## 覆盖", "- 条目 %d 天 / 空日 %d 天 / 缺失 %d 天" % (
-               len(days) - len(missing), len(empties), len(missing)),
+           "## 覆盖", "- 条目 %d 天 / 空日 %d 天 / 缺失 %d 天%s" % (
+               n_with, len(empties), len(missing),
+               ("（%d 个未来日不计）" % len(future)) if future else ""),
            "", "## 逐日", *lines, "", "## open_loops 汇总"]
     out += ["- %s: %s" % (d, l) for d, l in loops] or ["（无）"]
     out += ["", "## 人物出现频次"]
@@ -141,7 +147,8 @@ def main():
     with open(dest, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     print("草稿已写入：", dest)
-    print("条目 %d / 空 %d / 缺 %d" % (len(days) - len(missing), len(empties), len(missing)))
+    print("条目 %d / 空 %d / 缺 %d%s" % (n_with, len(empties), len(missing),
+                                        ("（%d 个未来日不计）" % len(future)) if future else ""))
     if missing:
         print("缺失日期：", ", ".join(d.isoformat() for d in sorted(missing)))
 

@@ -95,8 +95,7 @@ def ingest_file(cfg, path, force=False, dry_run=False):
             return "NEW", "将新建 %s" % dest
 
     os.makedirs(dest_dir, exist_ok=True)
-    with open(dest, "w", encoding="utf-8") as f:
-        f.write(new_text)
+    lib.write_text_atomic(dest, new_text)  # 原子写：防中途被杀留半截主库条目
     lib.update_index(cfg["data_dir"], date_str, source,
                      meta.get("summary_1line", ""), _loops_for_index(meta))
     return action, note
