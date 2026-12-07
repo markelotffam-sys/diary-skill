@@ -79,9 +79,15 @@ def parse_frontmatter(text):
     if not m:
         return None, text
     meta = {}
+    last_k = None
     for line in m.group(1).splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
+            continue
+        if line.startswith("- ") and last_k:
+            # 容忍 YAML 列表行：并入上一键，串成「; 」分隔（规范写法是单行 ; 分隔）
+            item = line[2:].strip().strip("\"'")
+            meta[last_k] = (meta[last_k] + "; " if meta[last_k] else "") + item
             continue
         if ":" not in line:
             return None, text
@@ -90,6 +96,7 @@ def parse_frontmatter(text):
         if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
             v = v[1:-1]
         meta[k.strip()] = v
+        last_k = k.strip()
     return meta, text[m.end():].lstrip("\r\n")
 
 
@@ -307,16 +314,23 @@ def msg_text(m):
     if s.startswith("{"):
         obj = parse_json_output(s)
         if isinstance(obj, dict):
-            for k in ("text", "title"):
-                if isinstance(obj.get(k), str):
-                    return obj[k]
-            # post 富文本：content 嵌套列表，收集 text 节点
+            # text 优先；title 只兜底（post 常带空 title，别让它截断正文）
+            t = obj.get("text")
+            if isinstance(t, str) and t.strip():
+                return t
+            body_txt = None
             if "content" in obj:
                 if isinstance(obj["content"], str):
-                    return obj["content"]
-                parts = walk_collect(obj["content"], "text", [])
-                if parts:
-                    return " ".join(parts)
+                    body_txt = obj["content"]
+                else:
+                    parts = walk_collect(obj["content"], "text", [])
+                    if parts:
+                        body_txt = " ".join(parts)
+            ttl = obj.get("title") if isinstance(obj.get("title"), str) else ""
+            if body_txt:
+                return (ttl + "\n" + body_txt) if ttl.strip() else body_txt
+            if ttl.strip():
+                return ttl
     return s
 
 

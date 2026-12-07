@@ -39,7 +39,7 @@
 - `status`：`pending` → `fetched` → `generated`；**采集失败**记 `failed` + `retries++`（上限 3），**生成失败**记 `gen_failed`（直接重跑生成，不重采集、不占采集重试预算）。
 - `--resume`：跳过 `fetched`/`generated`/`gen_failed`；`failed` 会自动重试但跳过已重试 3 次的。
 - `--retry-failed`：只重跑 `failed`（且重试未满 3 次）。
-- 生成完一天就跑 `python scripts/mark_state.py <date> --status generated`——summary/open_loops 缺省自动从 `outbox/diary_<date>.md` 的 frontmatter 读，同时更新状态机和工作机临时索引；生成失败用 `--status gen_failed`。
+- 生成完一天就跑 `python scripts/mark_state.py <date> --status generated`——summary/open_loops 缺省自动从 `outbox/diary_<date>.md` 的 frontmatter 读，同时更新状态机和工作机临时索引；生成失败用 `--status gen_failed`。**mark_state 只许主流程串行调用**（状态文件无锁，并发写会丢更新）；生成子代理只写自己的 outbox 文件，不自己推状态。failed 日不许直接标 generated（脚本会拦，确有旧材料加 `--force`）。
 
 ## 子代理粒度与提示词
 
@@ -58,7 +58,7 @@
   - 无状态：禁止读任何旧日记正文或其他日期的产物；
   - 正文 600–900 字；真名直书，不脱敏不匿名；
   - 反思≥1、建议≥1：现象→根因→可验证动作，禁 template 里的空话黑名单；无真问题写「今日无显著阻塞」；
-  - frontmatter 必填齐全（content_hash 写 auto）；当天无任何材料则 status: empty + 正文「今日无事」。
+  - frontmatter 必填七字段：schema_version: 1 / date: {date} / source: feishu / generated_at: <ISO 时刻> / content_hash: auto / status: normal（无材料日 empty）/ summary_1line: <一句话，空日固定「今日无事」>；可选 open_loops、people——**必须单行**，多项用「; 」分隔，禁止写成多行列表。当天无任何材料则 status: empty + 正文「今日无事」。
 完成后只报告一行：`{date} OK|EMPTY|FAIL <原因>`。
 ```
 

@@ -33,6 +33,7 @@
 ## frontmatter
 
 字段表见 [archive-rules.md](archive-rules.md)。生成时 `content_hash: auto` 即可，ingest 脚本计算并回填。
+`open_loops`、`people` **必须写单行**，多项用「; 」分隔（如 `people: 张三（后端）; 李四（产品）`），不要写多行列表。
 
 ## 空日记（status: empty）
 

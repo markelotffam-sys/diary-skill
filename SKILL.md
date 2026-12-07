@@ -37,7 +37,7 @@ metadata:
 
 ### `/diary today`
 ```
-python scripts/collect_feishu.py --date <今天>
+python scripts/collect_feishu.py --date <今天> --force   # --force：当天可反复跑刷新最新材料，否则已 fetched 会跳过
 ```
 然后按生成规则写 `$DATA/outbox/diary_<今天>.md`（材料读 digest，乱就读 raw）。收尾提醒用户把 outbox 文件带回个人机录入。
 

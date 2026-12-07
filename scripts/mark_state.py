@@ -27,11 +27,18 @@ def main():
     ap.add_argument("--note", default="")
     ap.add_argument("--summary", default="", help="summary_1line，写进 cache/index.md")
     ap.add_argument("--loops", default="", help="open_loops，写进 cache/index.md")
+    ap.add_argument("--force", action="store_true",
+                    help="允许把 failed 直接改成 generated（确认旧材料可生成时用）")
     args = ap.parse_args()
 
     cfg = lib.load_config()
     lib.ensure_data_dirs(cfg)
     lib.parse_date(args.date)  # 校验格式
+
+    cur = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("status")
+    if args.status == "generated" and cur == "failed" and not args.force:
+        sys.exit("拒绝：%s 当前是采集失败 failed，不能直接标 generated（会把故障日写成空日记）。"
+                 "先 --retry-failed 重采集；确认旧材料够生成再用 --force。" % args.date)
 
     kw = {"status": args.status}
     if args.note:
@@ -43,25 +50,27 @@ def main():
     elif args.status == "generated":
         kw["note"] = ""  # 成功后清掉旧报错
 
-    # 只有采集失败计 retries（生成失败是 Phase 2 自己重跑，不动采集重试预算）
-    if args.status == "failed":
+    # 只有采集失败计 retries（生成失败是 Phase 2 自己重跑，不动采集重试预算）；
+    # 重入 failed 不重复扣预算
+    if args.status == "failed" and cur != "failed":
         prev = (lib.load_state(cfg).get("days", {}).get(args.date, {}) or {}).get("retries", 0)
         kw["retries"] = int(prev) + 1
 
     lib.set_day_state(cfg, args.date, **kw)
 
-    summary, loops = args.summary, args.loops
-    if not summary and not loops:
+    # 只有 generated 才写索引（gen_failed 的残次稿别污染后 3 天生成上下文）
+    if args.status == "generated":
+        meta = {}
         outp = os.path.join(cfg["data_dir"], "outbox", "diary_%s.md" % args.date)
         if os.path.exists(outp):
             meta, _ = lib.parse_frontmatter(lib.read_text(outp))
-            if meta:
-                summary = str(meta.get("summary_1line", "") or "")
-                loops = str(meta.get("open_loops", "") or "")
-    if summary or loops:
-        lib.update_index(cfg["data_dir"], args.date, "feishu",
-                         summary, loops, index_dir="cache")
-        print("已记 cache/index.md")
+            meta = meta or {}
+        summary = args.summary or str(meta.get("summary_1line", "") or "")
+        loops = args.loops or str(meta.get("open_loops", "") or "")
+        if summary or loops:
+            lib.update_index(cfg["data_dir"], args.date, "feishu",
+                             summary, loops, index_dir="cache")
+            print("已记 cache/index.md")
     print("%s → %s" % (args.date, args.status))
 
 

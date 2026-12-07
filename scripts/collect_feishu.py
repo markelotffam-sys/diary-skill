@@ -104,11 +104,14 @@ def discover_chats(cfg, d, dry=False):
         if rc2 == 0:
             limit = int(cfg.get("max_chats_scan", 60))
             obj2 = lib.parse_json_output(out2)
+            if obj2 is None and out2.strip():
+                # 解析失败别缓存空表：保持 None 待下次重试
+                return [], "none", ((err or "")[-200:] + " | chat-list解析失败: " + out2[-200:])
             _CHATLIST_CACHE = chat_pairs(obj2)[:limit] if obj2 else []
         else:
             # 失败保持 None：下次仍会重试，不让一次瞬断污染整个进程
-            return [], "none", (err or "")[-300:] + " | " + (err2 or "")[-300:]
-    return list(_CHATLIST_CACHE), "chat-list-fallback", (err or "")[-300:]
+            return [], "none", ((err or out or "")[-300:] + " | " + (err2 or out2 or "")[-300:])
+    return list(_CHATLIST_CACHE), "chat-list-fallback", (err or out or "")[-300:]
 
 
 def is_bot(m):
@@ -125,7 +128,10 @@ def mentioned_ids(m):
     out = []
 
     def rec(o):
-        if isinstance(o, dict):
+        if isinstance(o, str):
+            if o:
+                out.append(o)
+        elif isinstance(o, dict):
             for k, v in o.items():
                 if k in ("id", "open_id", "user_id", "union_id") and isinstance(v, str):
                     out.append(v)
@@ -180,16 +186,20 @@ def collect_day(cfg, d, force=False, dry=False):
                                   "--page-all", "--page-limit", "40", "--no-reactions",
                                   "--format", "json"], dry)
         data = lib.parse_json_output(out) if rc == 0 else None
+        # rc=0 但非空输出解析不出 JSON：当失败，别把格式漂移当「0 条消息」
+        parse_bad = rc == 0 and data is None and bool(out.strip())
         entry = {"name": name, "rc": rc, "data": data}
-        if data is None and out.strip():  # 解析失败才留原始输出备查
+        if parse_bad:  # 解析失败才留原始输出备查
             entry["stdout"] = out[-20000:]
         raw["channels"]["chats"][cid] = entry
-        if rc == 0:
+        if rc == 0 and not parse_bad:
             ok_ch += 1
             chat_pulls_ok += 1
         else:
             fail_ch += 1
-            raw["errors"].append({"channel": "chat:" + cid, "err": err[-300:]})
+            raw["errors"].append({"channel": "chat:" + cid,
+                                  "err": ("解析失败: " + out[-100:]) if parse_bad
+                                  else (err or out or "")[-300:]})
 
     for name, args in (
         ("calendar", ["calendar", "+agenda", "--start", ds, "--end", ds, "--format", "json"]),
@@ -201,15 +211,18 @@ def collect_day(cfg, d, force=False, dry=False):
     ):
         rc, out, err = call(cfg, args, dry)
         data = lib.parse_json_output(out) if rc == 0 else None
+        parse_bad = rc == 0 and data is None and bool(out.strip())
         entry = {"rc": rc, "data": data}
-        if data is None and out.strip():
+        if parse_bad:
             entry["stdout"] = out[-20000:]
         raw["channels"][name] = entry
-        if rc == 0:
+        if rc == 0 and not parse_bad:
             ok_ch += 1
         else:
             fail_ch += 1
-            raw["errors"].append({"channel": name, "err": err[-300:]})
+            raw["errors"].append({"channel": name,
+                                  "err": ("解析失败: " + out[-100:]) if parse_bad
+                                  else (err or out or "")[-300:]})
 
     if dry:
         return "dry-run"
@@ -368,6 +381,8 @@ def main():
                               retries=int(prev) + 1, note=str(e)[:200])
             print("%s 失败：%s" % (ds, e))
     print("—— 采集结束：成功 %d / 跳过 %d / 失败 %d" % (ok, skip, fail))
+    if fail:
+        sys.exit(1)  # 有失败日就非零退出，别让外层后台脚本当成功
 
 
 if __name__ == "__main__":
