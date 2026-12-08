@@ -121,20 +121,27 @@ def split_top_sections(text):
 
 
 def load_entry(data_dir, d):
+    """返回 (metas, failed)。failed=当天有文件但读失败/坏 frontmatter——占位内容不许
+    block_replace 上云（云端可能是最后副本），调用方跳过云端写入；无 frontmatter 的
+    条目不算损坏（meta 按 {}）。"""
     ds = d.isoformat()
     metas = []
+    failed = False
     for p in sorted(glob.glob(os.path.join(glob.escape(data_dir), "entries", "*", ds + ".md"))):
         try:
-            meta, body = lib.parse_frontmatter(lib.read_text(p))
+            raw = lib.read_text(p)
+            meta, body = lib.parse_frontmatter(raw)
         except (UnicodeDecodeError, OSError) as e:
+            failed = True
             metas.append(({"source": "?", "summary_1line": "〔读取失败：%s〕" % os.path.basename(p)},
                           "〔读取失败（%s）：%s〕" % (type(e).__name__, os.path.basename(p)), p))
             continue
-        if meta is None:
+        if meta is None and raw.lstrip("﻿").lstrip().startswith("---"):
+            failed = True  # 有 frontmatter 骨架却解析失败＝损坏
             meta = {"source": "?", "summary_1line": "〔frontmatter 损坏：%s〕" % os.path.basename(p)}
             body = "〔frontmatter 损坏：%s〕\n%s" % (os.path.basename(p), (body or "").strip())
-        metas.append((meta, body or "", p))
-    return metas
+        metas.append((meta or {}, body or "", p))
+    return metas, failed
 
 
 # ---------- 周/月渲染 ----------
@@ -210,7 +217,9 @@ def render_week_doc(data_dir, wlab, today, title):
     d = mon
     while d <= min(sun, today):
         day, d = d, d + timedelta(days=1)
-        entries = load_entry(data_dir, day)
+        entries, day_bad = load_entry(data_dir, day)
+        if day_bad:
+            failed = True  # 坏日条目：整个文档跳过云端写入，防占位覆盖（与 read_review 同策略）
         if not entries:
             continue
         present.append(day.isoformat())
@@ -257,7 +266,7 @@ def weeks_of_month(data_dir, ym, today):
         if not has:
             e = mon
             while e <= min(sun, today):
-                if load_entry(data_dir, e):
+                if load_entry(data_dir, e)[0]:  # 坏日条目也算有内容（别静默漏周；写入由 render 侧 failed 拦）
                     has = True
                     break
                 e += timedelta(days=1)
@@ -320,15 +329,24 @@ def list_payload_ok(obj):
     - 零键 {} 是输出退化（payload_empty_shell），不许当「0 条」——那是重复建节点/库的根源；
     - {"code":0,"data":{}} 是成功信封＋空 data（Go omitempty 的 0 条），列表侧放行当空——
       拦它会让首次建库/建节点永久卡死；写入侧（put_doc）仍拒这种空壳。
-    - {"data":{"nodes":[]}} / {"data":{"items":[]}} 有列表键，合法空列表，放行。"""
+    - {"data":{"nodes":[]}} / {"data":{"items":[]}} 有列表键，合法空列表，放行。
+    - 末尾补成功凭据（ok/code=0 或列表键）：裸 {"code":0} 纯信封、{"foo":1} 无凭据
+      杂音一律拒，别让退化输出混过当「0 条」。"""
     if not isinstance(obj, dict) or not obj:
         return False
     if lib.payload_bad(obj) or lib.payload_empty_shell(obj):
         return False
+    env_ok = obj.get("ok") is True or lib.code_zero(obj)
+    data = obj.get("data")
+    has_list_key = isinstance(data, list) or any(
+        (isinstance(data, dict) and isinstance(data.get(k), list))
+        or isinstance(obj.get(k), list)
+        for k in ("nodes", "items", "list"))
+    if not (env_ok or has_list_key):
+        return False  # 没有任何成功凭据：不是可放行的空列表
     if lib.payload_success_shell(obj):
-        data = obj.get("data")
-        return (isinstance(data, dict) and not data
-                and (obj.get("ok") is True or lib.code_zero(obj)))
+        raw_data = obj.get("data")
+        return isinstance(raw_data, dict) and not raw_data and env_ok
     return True
 
 
@@ -515,9 +533,10 @@ def degraded_payload(obj):
         elif src:
             warns.append(str(src))
     for w in warns:
-        m = re.search(r"degrade_code['\"]?\s*[:=]\s*[\"']?(-?\d+)", w)
-        if m and m.group(1) not in ("0", ""):
-            return True
+        # finditer 全匹配：单条文本里先 degrade_code=0 后非零别只看首个
+        for m in re.finditer(r"degrade_code['\"]?\s*[:=]\s*[\"']?(-?\d+)", w):
+            if m.group(1) not in ("0", ""):
+                return True
     for d in deep_all(obj, lambda x: "degrade_code" in x):
         v = d.get("degrade_code")
         if v is None or v is False or v == 0 or v == 0.0:
