@@ -29,7 +29,7 @@ metadata:
 
 1. **无状态**：只许依赖 ①当天材料（`cache/raw/<date>.json` 或 `cache/digest/<date>.md`）②template 与 config 上限 ③可选 `cache/index.md`（工作机临时索引，`mark_state.py --summary/--loops` 维护）里**严格早于目标日期**的最近 3 个已生成日的 `open_loops` 行（合计 ≤150 字；3 行只作背景，**续写凭据只看其中最近一日的那一行**，见 template「open_loops 写法」）。**禁止读旧日记正文，禁止读任何人物小传，禁止读目标日期当天或之后的 index 行**。
 2. 正文 600–900 字（config `min/max_body_chars`）；真名直书；不脱敏、不匿名。
-3. 反思 ≥1、建议 ≥1：`现象 → 根因 → 可验证动作`，绑定当天真实事件；空话黑名单见 template；无真问题写「今日无显著阻塞」。
+3. 反思 ≥1、建议 ≥1：反思从当天真实事件落到**自我成长**层面（能力/习惯/方法/思维/职业素养上照见了什么），建议是**个人未来发展的长远建议**（成长方向/能力培养/长期习惯）——都不是针对具体事项的行动项（事项待办归 open_loops）；空话黑名单见 template；无真感触写「今日无显著可反思之处」。
 4. frontmatter 必填字段见 [`references/archive-rules.md`](references/archive-rules.md)；无痕迹日 `status: empty` + 正文「今日无事」。
 5. 产物写 `$DATA/outbox/diary_<date>.md`，**只落本地，不上传任何云端**。把路径报给用户。
 
@@ -67,10 +67,11 @@ python scripts/rollup.py --month 2026-01
 
 ### `/diary sync [--month 2026-01]`
 ```
-python scripts/sync_feishu.py --month 2026-01 --dry-run   # 先看计划
-python scripts/sync_feishu.py --month 2026-01             # 实跑（--month 缺省当月）
+python scripts/sync_feishu.py --month 2026-01 --dry-run        # 先看计划
+python scripts/sync_feishu.py --month 2026-01                  # 实跑（--month 缺省当月）
+python scripts/sync_feishu.py --month 2026-01..2026-06         # 区间逐月
 ```
-在线版结构：文档标题「日记 YYYY-MM」，文档开头可有 `# 月记`，内部 `##` 分周、`###` 到日（嵌入的日记正文标题按内容最小层级对齐目标层级——月记 `##`、周/日 `####`，不抢大纲层级）。**只在个人机写个人飞书**（`role` 不是 personal 时脚本直接拒绝，`--force` 才放行）。首次 sync 建文档（默认进「我的文档库」），token 记入 `sync_state.json`；后续整月镜像幂等重渲染。建文档失败 → 脚本退 1 并把输出留档 `reviews/_sync/<month>.create.log`；若文档其实已建好，捞出 token 后用 `--doc <TOKEN>` 续跑，**别裸重跑（会重复建文档）**；渲染稿在 `$DATA/reviews/_sync/`，手动导入兜底，本地主库不受影响。
+在线版结构（知识库树）：知识库 `<wiki_space_name>` → 分类节点 `<doc_title_prefix>` → 月节点「<doc_title_prefix> YYYY-MM」（**只放月记**）→ 周节点「YYYY-Www（MM-DD～MM-DD）」（周记＋该周每日日记，块间 `---` 分割线）；跨月周按周四归属挂月。**每个文档正文首行必须是 `# <节点标题>`**（lark 整段替换含标题块，缺标题会被拒写或刷错节点标题）。**只在个人机写个人飞书**（`role` 不是 personal 时脚本直接拒绝，`--force` 才放行）。节点 token 记入 `sync_state.json`（`_wiki`＋月＋周三级）；幂等：正文 hash 相同跳过，状态丢失按标题认领既有节点（重跑不重复建）；上次同步过而现在本地没有的日/review 会拒覆盖（`--force` 才放行）。同步某月时连带刷新月初日所在的上月周。建节点失败 → 退 1 并留档 `reviews/_sync/<key>.create.log`，重跑按标题认领；渲染稿在 `$DATA/reviews/_sync/` 可手动导入兜底，本地主库不受影响。输出行尾带节点 URL。
 
 ## 4. 安全红线
 

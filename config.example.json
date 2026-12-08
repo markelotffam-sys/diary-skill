@@ -10,5 +10,6 @@
   "max_chats_scan": 60,
   "min_body_chars": 600,
   "max_body_chars": 900,
-  "feishu_parent": "my_library"
+  "wiki_space_name": "日记",
+  "doc_title_prefix": "工作日记"
 }

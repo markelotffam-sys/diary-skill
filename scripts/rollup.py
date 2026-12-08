@@ -40,7 +40,7 @@ def collect(data_dir, days):
     rows = []
     for d in days:
         ds = d.isoformat()
-        found = sorted(glob.glob(os.path.join(data_dir, "entries", "*", ds + ".md")))
+        found = sorted(glob.glob(os.path.join(glob.escape(data_dir), "entries", "*", ds + ".md")))
         if not found:
             rows.append((d, None, None))
             continue
@@ -140,7 +140,7 @@ def main():
             " 〔空〕" if meta.get("status") == "empty" else ""))
 
     out = ["# 草稿 %s（自动生成，供补写周/月记正文）" % label, "",
-           "## 覆盖", "- 条目 %d 天 / 空日 %d 天 / 缺失 %d 天%s" % (
+           "## 覆盖", "- 有日记 %d 天（其中空日 %d 天）/ 无日记 %d 天%s" % (
                n_with, len(empties), len(missing),
                ("（%d 个未来日不计）" % len(future)) if future else ""),
            "", "## 逐日", *lines, "", "## open_loops 汇总"]
@@ -155,7 +155,7 @@ def main():
     with open(dest, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     print("草稿已写入：", dest)
-    print("条目 %d / 空 %d / 缺 %d%s" % (n_with, len(empties), len(missing),
+    print("有日记 %d 天（含空日 %d）/ 无日记 %d 天%s" % (n_with, len(empties), len(missing),
                                         ("（%d 个未来日不计）" % len(future)) if future else ""))
     if missing:
         print("缺失日期：", ", ".join(d.isoformat() for d in sorted(missing)))

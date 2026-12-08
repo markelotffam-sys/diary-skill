@@ -71,7 +71,7 @@ python scripts/collect_feishu.py --start <今天-6> --end <今天> --resume     
 硬约束：
   - 无状态：禁止读任何旧日记正文或其他日期的产物；
   - 正文 {min_body}–{max_body} 字（主流程按 config.json 的 min_body_chars/max_body_chars 填入，缺省 600–900；材料确实稀少的日子宁可写短并在概览注明，禁编造凑字——见 template「内容红线」）；真名直书，不脱敏不匿名；
-  - 反思≥1、建议≥1：现象→根因→可验证动作，禁 template 里的空话黑名单；无真问题写「今日无显著阻塞」；
+  - 反思≥1、建议≥1：反思从当天真实事件落到自我成长层面（能力/习惯/方法/思维/职业素养上照见了什么），建议给日记主人**个人未来发展的长远建议**（成长方向/能力培养/长期习惯）——都不是针对具体事项的行动项（事项待办归 open_loops）；禁 template 里的空话黑名单；无真感触写「今日无显著可反思之处」；
   - frontmatter 必填七字段：schema_version: 1 / date: {date} / source: feishu / generated_at: <ISO 时刻> / content_hash: auto / status: normal（无材料日 empty）/ summary_1line: <一句话，空日固定「今日无事」>；可选 open_loops、people——**必须单行**，多项用「; 」分隔，禁止写成多行列表。digest 与 raw 里确实没有材料（文件在但没内容）才 status: empty + 正文「今日无事」；**digest 和 raw 两个都不存在是采集缺失，不是无事**——不许写空日记充数，报 `FAIL 材料缺失` 退出让主流程处理（失败日的报错留档在 cache/raw/<date>.failed.json，可带进 FAIL 原因）。
   - open_loops 承接/关闭：按 template「open_loops 写法」办——每条带活跃日期戳 `（MM-DD）`，推进才更新戳；只续写最近已生成日仍挂着或当日材料在推进的；更早日有、最近一日没有的禁止复活；`目标日 − 日期戳 > 7 天` 过期关闭（正文一句交代）；空日有未闭合 loop 连日期戳原样抄进 open_loops（抄前先过期判定，过期的不抄）。
 完成后只报告一行：`{date} OK|EMPTY|FAIL <原因>`。

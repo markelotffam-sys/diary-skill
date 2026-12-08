@@ -24,7 +24,8 @@
 | ignored_chats | 降噪：群名/会话 id 关键字 | `["全员群","bot通知"]` |
 | max_chats_scan | 兜底扫描会话数上限 | `60` |
 | min/max_body_chars | 正文字数上下限 | `600` / `900` |
-| feishu_parent | sync 建文档位置：`my_library` 或文件夹 token | `"my_library"` |
+| wiki_space_name | sync 知识库名（不存在则创建） | `"日记"` |
+| doc_title_prefix | sync 分类/月节点标题前缀（如「XX 工作日记 2026-07」） | `"工作日记"` |
 
 `data_dir` 建好后：
 - work 机会自动建 `cache/ outbox/`；
@@ -49,12 +50,12 @@
 1. skill 同样放 `~/.claude/skills/diary/`。
 2. `config.json`：`role=personal`、`data_dir` 指到主库目录（如 `C:/Users/you/.diary`）。
 3. 把 work 机带回的 md 放进 `$DATA/inbox/`，然后 `/diary ingest inbox/`。
-4. **个人飞书链路首测**（本 skill 唯一未实测环节）：
+4. **个人飞书链路首测**（wiki 树链路已实测通过，新装照跑一遍验证账号/权限）：
    ```
    /diary sync --month <带回文件里最早的一个月>
    ```
-   先 `--dry-run` 看计划，再实跑。成功 = 个人飞书「我的文档库」出现「日记 YYYY-MM」文档。
-5. 若建文档/写入失败：走脚本输出的手动兜底（渲染稿在 `$DATA/reviews/_sync/`，手动新建文档粘贴），并把报错发给 Claude 修 `sync_feishu.py`——**本地主库不受影响，日记不会丢**。
+   先 `--dry-run` 看计划，再实跑。成功 = 个人飞书出现知识库 `<wiki_space_name>`，其下分类 `<doc_title_prefix>` 里有月节点与周节点（输出行尾带节点 URL，可点）。
+5. 若建节点/写入失败：走脚本输出的手动兜底（渲染稿在 `$DATA/reviews/_sync/`，手动新建文档粘贴），并把报错发给 Claude 修 `sync_feishu.py`——**本地主库不受影响，日记不会丢**。节点建成但 token 解析失败时脚本留 `<key>.create.log`，直接重跑会按标题认领，不会重复建。
 
 ## 常见问题
 
